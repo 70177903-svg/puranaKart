@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>puranaKart — Sell Scrap at Fair Prices | Factory Spare Parts & Recycling</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/jpeg" href="/assets/puranakart-logo.jpg" />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <!-- Sticky Top Navigation -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#home" class="brand" data-nav="home" aria-label="puranaKart Home">
+        <span class="brand-logo-wrap">
+          <img src="/assets/puranakart-logo.jpg" alt="puranaKart — Recycle • Reuse • Renew" class="brand-logo-img" />
+        </span>
+      </a>
+
+      <nav class="main-nav" id="main-nav">
+        <a href="#home" data-nav="home" class="nav-link active">Home</a>
+        <a href="#about" data-nav="about" class="nav-link">About Us</a>
+        <a href="#rates" data-nav="rates" class="nav-link">Scrap Rates</a>
+        <a href="#factories" data-nav="factories" class="nav-link">Factory Spares (B2B)</a>
+        <a href="#track" data-nav="track" class="nav-link">Track Pickup</a>
+        <a href="#admin" data-nav="admin" class="nav-link">Admin Hub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button class="cart-pill" id="header-cart-btn" type="button" title="View pickup basket">
+          <span>Pickup Bag</span>
+          <strong id="cart-count-badge">0</strong>
+        </button>
+        <a href="#pickup" data-nav="pickup" class="btn btn-primary btn-sm">Schedule Pickup</a>
+        <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Toggle menu">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main SPA Root -->
+  <main id="app-root"></main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>
+        <div class="brand footer-brand">
+          <span class="brand-logo-wrap brand-logo-wrap-footer">
+            <img src="/assets/puranakart-logo.jpg" alt="puranaKart — Recycle • Reuse • Renew" class="brand-logo-img" />
+          </span>
+        </div>
+        <p class="footer-desc">
+          Fair doorstep scrap buying for households, offices, and workshops — sorted, tested, and supplied as
+          quality spare parts &amp; raw materials to trusted manufacturing industries.
+        </p>
+      </div>
+
+      <div>
+        <h4>Quick Links</h4>
+        <ul class="footer-links">
+          <li><a href="#home" data-nav="home">Home</a></li>
+          <li><a href="#rates" data-nav="rates">Live Scrap Rates</a></li>
+          <li><a href="#pickup" data-nav="pickup">Book Doorstep Pickup</a></li>
+          <li><a href="#factories" data-nav="factories">Factory Spare Parts Portal</a></li>
+          <li><a href="#track" data-nav="track">Track Your Pickup</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <h4>Categories Covered</h4>
+        <ul class="footer-links">
+          <li>Newspapers, Books &amp; Loose Pages</li>
+          <li>Boxes &amp; Corrugated Packaging</li>
+          <li>Clothes, Denim &amp; Cotton Rags</li>
+          <li>Hand &amp; Power Tools, Hardware</li>
+          <li>Electronics, Appliances &amp; Metals</li>
+        </ul>
+      </div>
+
+      <div>
+        <h4>Palette &amp; Hub Support</h4>
+        <p class="footer-meta">Service Cities: Lahore, Karachi, Islamabad, Faisalabad, Sialkot</p>
+        <p class="footer-meta">Helpline: +92 300 000 7277</p>
+        <p class="footer-meta">B2B Desk: factories@puranakart.local</p>
+        <div class="palette-swatches" title="Active puranaKart Logo Palette">
+          <span style="background:#0B4625" title="#0B4625"></span>
+          <span style="background:#158A24" title="#158A24"></span>
+          <span style="background:#D8EDE0" title="#D8EDE0"></span>
+          <span style="background:#F4FAF5" title="#F4FAF5"></span>
+        </div>
+      </div>
+    </div>
+    <div class="footer-bottom">
+      <div class="container footer-bottom-inner">
+        <span>© 2026 puranaKart Circular Industries. All rights reserved.</span>
+        <span>100% Smart Digital Scale Verified</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Floating Quick Actions (Inspired by ScrapUncle bottom-right dock) -->
+  <div class="floating-dock" aria-label="Quick contact actions">
+    <button type="button" class="float-btn float-share" id="float-share-btn" title="Share puranaKart">↗</button>
+    <a href="#factories" data-nav="factories" class="float-btn float-b2b" title="Factory B2B Spares">⚙</a>
+    <a href="#pickup" data-nav="pickup" class="float-btn float-call" title="Instant Pickup">📞</a>
+  </div>
+
+  <!-- Factory RFQ Modal -->
+  <div class="modal-backdrop hidden" id="rfq-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="eyebrow">Verified Factory Procurement</span>
+          <h3 id="rfq-modal-title">Request Bulk Quote (RFQ)</h3>
+        </div>
+        <button type="button" class="modal-close" id="rfq-modal-close">✕</button>
+      </div>
+      <form id="rfq-form" class="form-stack">
+        <input type="hidden" id="rfq-part-id" />
+        <div class="rfq-part-banner" id="rfq-part-banner"></div>
+        <div class="form-row-2">
+          <label>
+            <span>Factory / Company Name *</span>
+            <input type="text" id="rfq-company" required placeholder="e.g. Crescent Textile Mills" />
+          </label>
+          <label>
+            <span>Contact Person *</span>
+            <input type="text" id="rfq-contact" required placeholder="Procurement Engineer" />
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            <span>Phone / WhatsApp *</span>
+            <input type="tel" id="rfq-phone" required placeholder="+92 300 1234567" />
+          </label>
+          <label>
+            <span>Work Email</span>
+            <input type="email" id="rfq-email" placeholder="sourcing@factory.com" />
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            <span>Industry Type</span>
+            <input type="text" id="rfq-industry" placeholder="Packaging / Textile / Auto / Metal" />
+          </label>
+          <label>
+            <span>Delivery City *</span>
+            <select id="rfq-city">
+              <option value="Lahore">Lahore</option>
+              <option value="Karachi">Karachi</option>
+              <option value="Faisalabad">Faisalabad</option>
+              <option value="Sialkot">Sialkot</option>
+              <option value="Islamabad / Rawalpindi">Islamabad / Rawalpindi</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label>
+            <span>Required Quantity *</span>
+            <input type="number" id="rfq-qty" min="1" required />
+          </label>
+          <label>
+            <span>Target Unit Price (Rs.)</span>
+            <input type="number" id="rfq-target-price" min="1" />
+          </label>
+        </div>
+        <label>
+          <span>Quality / Delivery Notes</span>
+          <textarea id="rfq-notes" rows="2" placeholder="Specify testing certificate, recurring monthly need, etc."></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" id="rfq-cancel-btn">Cancel</button>
+          <button type="submit" class="btn btn-copper">Submit Factory RFQ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast-box"></div>
+
+  <script src="/js/icons.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

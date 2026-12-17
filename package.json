@@ -1,0 +1,20 @@
+{
+  "name": "puranakart-scrap-spares-platform",
+  "version": "1.0.0",
+  "description": "Full-stack Node.js scrap, recycling & factory spare-parts circular commerce platform",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test tests/api.test.js"
+  },
+  "keywords": [
+    "scrap",
+    "recycling",
+    "spare-parts",
+    "b2b",
+    "circular-economy",
+    "nodejs"
+  ],
+  "license": "MIT"
+}
