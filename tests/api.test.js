@@ -197,4 +197,19 @@ test('Serverless handler (api/index.js & server.js default export) handles stati
   );
   assert.equal(otpRes.statusCode, 200);
   assert.equal(JSON.parse(otpRes.text).ok, true);
+
+  // Test Vercel rewrite ?__path=/api/... restoration with query parameters
+  const rewriteRes = createMockRes();
+  await apiHandler(
+    {
+      url: '/api/index.js?__path=/api/rates&city=Karachi',
+      method: 'GET',
+      headers: { host: 'puranakart.vercel.app' },
+    },
+    rewriteRes
+  );
+  assert.equal(rewriteRes.statusCode, 200);
+  const rewriteJson = JSON.parse(rewriteRes.text);
+  assert.equal(rewriteJson.ok, true);
+  assert.equal(rewriteJson.city, 'Karachi');
 });
