@@ -148,9 +148,9 @@ test('Full-stack API flow: health, rates, pickup, tracking, factory RFQ, and adm
   }
 });
 
-test('Serverless handler (api/index.js & server.js default export) handles static and pre-parsed JSON body', async () => {
+test('Serverless handler (api/[...slug].js & server.js default export) handles static and pre-parsed JSON body', async () => {
   const serverHandler = require('../server');
-  const apiHandler = require('../api/index');
+  const apiHandler = require('../api/[...slug]');
 
   function createMockRes() {
     const headers = {};
@@ -198,11 +198,12 @@ test('Serverless handler (api/index.js & server.js default export) handles stati
   assert.equal(otpRes.statusCode, 200);
   assert.equal(JSON.parse(otpRes.text).ok, true);
 
-  // Test Vercel rewrite ?__path=/api/... restoration with query parameters
+  // Test Vercel catch-all [...slug] restoration with query parameters
   const rewriteRes = createMockRes();
   await apiHandler(
     {
-      url: '/api/index.js?__path=/api/rates&city=Karachi',
+      url: '/api/[...slug]?city=Karachi',
+      query: { slug: ['rates'], city: 'Karachi' },
       method: 'GET',
       headers: { host: 'puranakart.vercel.app' },
     },
