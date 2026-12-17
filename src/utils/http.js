@@ -28,6 +28,35 @@ function sendError(res, statusCode, message, details = null) {
 }
 
 function parseJsonBody(req) {
+  // Handle serverless runtimes (like Vercel) that may pre-parse req.body
+  if (req.body !== undefined) {
+    if (Buffer.isBuffer(req.body)) {
+      const str = req.body.toString('utf8').trim();
+      if (!str) return Promise.resolve({});
+      try {
+        return Promise.resolve(JSON.parse(str));
+      } catch {
+        return Promise.reject(new Error('INVALID_JSON'));
+      }
+    }
+    if (typeof req.body === 'string') {
+      const str = req.body.trim();
+      if (!str) return Promise.resolve({});
+      try {
+        return Promise.resolve(JSON.parse(str));
+      } catch {
+        return Promise.reject(new Error('INVALID_JSON'));
+      }
+    }
+    if (typeof req.body === 'object' && req.body !== null) {
+      return Promise.resolve(req.body);
+    }
+  }
+
+  if (req.readableEnded) {
+    return Promise.resolve({});
+  }
+
   return new Promise((resolve, reject) => {
     let raw = '';
     let size = 0;

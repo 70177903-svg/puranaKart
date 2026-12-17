@@ -6,14 +6,14 @@ const { JsonStore } = require('./src/db/store');
 const { createApiHandler } = require('./src/routes/api');
 const { MIME_TYPES, sendError } = require('./src/utils/http');
 
-function createServer(options = {}) {
+function createRequestHandler(options = {}) {
   const dataFile = options.dataFile || config.DATA_FILE;
   const publicDir = options.publicDir || config.PUBLIC_DIR;
   const store = new JsonStore(dataFile);
   const handleApi = createApiHandler(store);
 
-  const server = http.createServer(async (req, res) => {
-    const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  async function requestHandler(req, res) {
+    const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = parsedUrl.pathname;
 
     // Security headers
@@ -33,7 +33,6 @@ function createServer(options = {}) {
 
     let targetFile = resolved;
     if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
-      // Fallback to index.html for client-side SPA paths
       if (!path.extname(safeRelPath)) {
         targetFile = path.join(publicDir, 'index.html');
       } else {
@@ -45,10 +44,17 @@ function createServer(options = {}) {
 
     const ext = path.extname(targetFile).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const content = fs.readFileSync(targetFile);
     res.writeHead(200, { 'Content-Type': contentType });
-    fs.createReadStream(targetFile).pipe(res);
-  });
+    res.end(content);
+  }
 
+  return { requestHandler, store };
+}
+
+function createServer(options = {}) {
+  const { requestHandler, store } = createRequestHandler(options);
+  const server = http.createServer(requestHandler);
   return { server, store };
 }
 
@@ -60,4 +66,15 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServer };
+let defaultHandler = null;
+function vercelHandler(req, res) {
+  if (!defaultHandler) {
+    defaultHandler = createRequestHandler().requestHandler;
+  }
+  return defaultHandler(req, res);
+}
+
+vercelHandler.createServer = createServer;
+vercelHandler.createRequestHandler = createRequestHandler;
+
+module.exports = vercelHandler;

@@ -147,3 +147,54 @@ test('Full-stack API flow: health, rates, pickup, tracking, factory RFQ, and adm
     await cleanup();
   }
 });
+
+test('Serverless handler (api/index.js & server.js default export) handles static and pre-parsed JSON body', async () => {
+  const serverHandler = require('../server');
+  const apiHandler = require('../api/index');
+
+  function createMockRes() {
+    const headers = {};
+    let statusCode = 200;
+    let body = Buffer.alloc(0);
+    return {
+      setHeader(k, v) { headers[k.toLowerCase()] = v; },
+      writeHead(code, hdrs = {}) {
+        statusCode = code;
+        for (const [k, v] of Object.entries(hdrs)) headers[k.toLowerCase()] = v;
+      },
+      end(chunk) {
+        if (chunk) {
+          body = Buffer.concat([body, Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))]);
+        }
+      },
+      get statusCode() { return statusCode; },
+      get headers() { return headers; },
+      get text() { return body.toString('utf8'); },
+    };
+  }
+
+  // Test server.js default handler serving "/"
+  const homeRes = createMockRes();
+  await serverHandler({ url: '/', method: 'GET', headers: { host: 'puranakart.vercel.app' } }, homeRes);
+  assert.equal(homeRes.statusCode, 200);
+  assert.match(homeRes.text, /puranaKart/);
+
+  // Test api/index.js handling "/api/health" and pre-parsed req.body POST
+  const healthRes = createMockRes();
+  await apiHandler({ url: '/api/health', method: 'GET', headers: { host: 'puranakart.vercel.app' } }, healthRes);
+  assert.equal(healthRes.statusCode, 200);
+  assert.equal(JSON.parse(healthRes.text).service, 'puranaKart');
+
+  const otpRes = createMockRes();
+  await apiHandler(
+    {
+      url: '/api/auth/otp/request',
+      method: 'POST',
+      headers: { host: 'puranakart.vercel.app' },
+      body: { phone: '+923001112233' },
+    },
+    otpRes
+  );
+  assert.equal(otpRes.statusCode, 200);
+  assert.equal(JSON.parse(otpRes.text).ok, true);
+});
