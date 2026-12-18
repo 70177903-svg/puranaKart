@@ -3,30 +3,64 @@
     view: 'home',
     currency: 'Rs.',
     city: 'Lahore',
-    zones: ['All Cities', 'Lahore', 'Karachi', 'Islamabad / Rawalpindi', 'Faisalabad', 'Sialkot'],
+    zones: ['All Cities', 'Lahore', 'Karachi', 'Islamabad / Rawalpindi', 'Faisalabad', 'Sialkot', 'Multan'],
+    serviceCities: ['Lahore', 'Karachi', 'Islamabad / Rawalpindi', 'Faisalabad', 'Sialkot', 'Multan'],
+    payoutMethods: ['Cash', 'JazzCash', 'Easypaisa', 'Bank Transfer', 'Wallet'],
+    freeGifts: [
+      { id: 'none', label: 'No gift (max cash payout)' },
+      { id: 'jute-bag', label: 'Reusable Eco Jute Bag (Free)' },
+      { id: 'plant-seed', label: 'Kitchen Herb Seed Kit (Free)' },
+      { id: 'steel-bottle', label: 'Mini Eco Voucher Rs. 50 off next order' },
+    ],
+    rejectList: [
+      'Thermocol / Styrofoam packaging',
+      'Wet or rotting wood & tree waste',
+      'Ceramics, broken tiles & pottery',
+      'Construction debris, cement & rubble',
+      'Medical, chemical & hazardous waste',
+    ],
+    platformFeeFlat: 100,
+    platformFeeWaiveAbove: 2500,
+    minFreePickupKg: 10,
+    lastUpdatedAgo: 'Just now',
+    blobConfigured: false,
     rates: [],
     categories: ['All'],
     selectedCategory: 'All',
     rateQuery: '',
+    coupons: [],
+    appliedCoupon: null, // { code, bonusAmount, description }
     spareParts: [],
     spareCategories: ['All'],
     selectedGrade: 'All',
     selectedSpareCat: 'All',
     spareQuery: '',
-    cart: [], // { rateId, name, unit, unitRate, estQty, spareBonusMax }
+    cart: [],
+    bookingPhotoUrl: '',
     quickPhone: '',
     lastBooking: null,
     trackedPickups: null,
+    trackedQuery: '',
+    myPickups: [],
     analytics: null,
-    adminToken: localStorage.getItem('puranakart_admin_token') || '',
+    token: localStorage.getItem('puranakart_token') || '',
+    user: null,
+    pendingSignupEmail: '',
+    pickerOrders: [],
     adminTab: 'pickups',
+    adminStats: null,
     adminPickups: [],
+    adminPickers: [],
     adminRfqs: [],
+    adminDisputes: [],
+    adminAuditLogs: [],
+    adminCoupons: [],
   };
 
   const root = document.getElementById('app-root');
   const toastBox = document.getElementById('toast-box');
   let toastTimer = null;
+  let pollTimer = null;
 
   function escapeHtml(str) {
     return String(str ?? '')
@@ -41,16 +75,23 @@
     toastBox.textContent = msg;
     toastBox.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastBox.classList.add('hidden'), 3200);
+    toastTimer = setTimeout(() => toastBox.classList.add('hidden'), 3600);
+  }
+
+  function formatMoney(num) {
+    return `${state.currency} ${Math.round(Number(num || 0)).toLocaleString()}`;
   }
 
   async function api(url, options = {}) {
     const headers = { ...(options.headers || {}) };
+    if (options.body && typeof options.body !== 'string') {
+      options.body = JSON.stringify(options.body);
+    }
     if (options.body && !headers['Content-Type']) {
       headers['Content-Type'] = 'application/json';
     }
-    if (options.admin && state.adminToken) {
-      headers.Authorization = `Bearer ${state.adminToken}`;
+    if (state.token && !options.noAuth) {
+      headers.Authorization = `Bearer ${state.token}`;
     }
     const res = await fetch(url, { ...options, headers });
     const data = await res.json();
@@ -60,18 +101,39 @@
     return data;
   }
 
-  function formatMoney(num) {
-    return `${state.currency} ${Number(num || 0).toLocaleString()}`;
+  function saveAuth(token, user) {
+    state.token = token || '';
+    state.user = user || null;
+    if (token) localStorage.setItem('puranakart_token', token);
+    else localStorage.removeItem('puranakart_token');
+    updateAuthHeader();
+  }
+
+  function updateAuthHeader() {
+    const btn = document.getElementById('header-auth-btn');
+    if (!btn) return;
+    if (state.user) {
+      btn.classList.add('logged-in');
+      const shortName = String(state.user.name || 'Account').split(' ')[0];
+      const wallet = state.user.walletBalance ? ` • ${formatMoney(state.user.walletBalance)}` : '';
+      btn.textContent = `${shortName} (${state.user.role})${wallet}`;
+      btn.title = `${state.user.email} — Click to log out`;
+    } else {
+      btn.classList.remove('logged-in');
+      btn.textContent = 'Login / Sign Up';
+      btn.title = 'Log in or create verified email account';
+    }
   }
 
   function updateCartBadge() {
-    document.getElementById('cart-count-badge').textContent = String(state.cart.length);
+    const el = document.getElementById('cart-count-badge');
+    if (el) el.textContent = String(state.cart.length);
   }
 
   function addToCart(rateItem, qty = 5) {
     const existing = state.cart.find((c) => c.rateId === rateItem.id);
     if (existing) {
-      existing.estQty += qty;
+      existing.estQty += rateItem.unit === 'unit' ? 1 : qty;
     } else {
       state.cart.push({
         rateId: rateItem.id,
@@ -86,6 +148,62 @@
     showToast(`Added "${rateItem.name}" to your pickup bag.`);
   }
 
+  function getCartTotals() {
+    const gross = state.cart.reduce((s, c) => s + Math.round(c.estQty * c.unitRate), 0);
+    const totalKg = state.cart.reduce((s, c) => (c.unit === 'kg' ? s + Number(c.estQty) : s), 0);
+    const fee = gross <= 0 ? 0 : gross >= state.platformFeeWaiveAbove ? 0 : state.platformFeeFlat;
+    const couponBonus = state.appliedCoupon ? Number(state.appliedCoupon.bonusAmount || 0) : 0;
+    const netEstimate = Math.max(0, gross + couponBonus - fee);
+    return { gross, totalKg, fee, couponBonus, netEstimate };
+  }
+
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadPhotoFile(file, folder = 'scale-photos') {
+    if (!state.token) {
+      throw new Error('Please log in first to upload photos.');
+    }
+    const dataUrl = await fileToDataUrl(file);
+    const res = await api('/api/uploads/photo', {
+      method: 'POST',
+      body: { dataUrl, folder, fileName: file.name || 'photo' },
+    });
+    return res.url;
+  }
+
+  async function loadHealthAndSession() {
+    try {
+      const h = await api('/api/health', { noAuth: true });
+      state.platformFeeFlat = h.platformFeeFlat ?? 100;
+      state.platformFeeWaiveAbove = h.platformFeeWaiveAbove ?? 2500;
+      state.minFreePickupKg = h.minFreePickupKg ?? 10;
+      state.serviceCities = h.serviceCities || state.serviceCities;
+      state.payoutMethods = h.payoutMethods || state.payoutMethods;
+      state.freeGifts = h.freeGifts || state.freeGifts;
+      state.rejectList = h.rejectList || state.rejectList;
+      state.blobConfigured = Boolean(h.blobConfigured);
+    } catch {
+      // Ignore transient
+    }
+
+    if (state.token) {
+      try {
+        const me = await api('/api/auth/me');
+        state.user = me.user;
+      } catch {
+        saveAuth('', null);
+      }
+    }
+    updateAuthHeader();
+  }
+
   async function loadRates() {
     const params = new URLSearchParams({
       city: state.city,
@@ -96,6 +214,16 @@
     state.rates = data.items;
     state.categories = data.categories;
     state.zones = data.zones;
+    state.lastUpdatedAgo = data.lastUpdatedAgo || 'Just now';
+  }
+
+  async function loadCoupons() {
+    try {
+      const data = await api('/api/coupons');
+      state.coupons = data.items || [];
+    } catch {
+      state.coupons = [];
+    }
   }
 
   async function loadSpareParts() {
@@ -120,178 +248,179 @@
     });
   }
 
-  async function navigate(view) {
-    const scrollToAbout = view === 'about';
-    state.view = scrollToAbout ? 'home' : (view || 'home');
-    const targetHash = scrollToAbout ? '#about' : `#${state.view}`;
-    if (window.location.hash !== targetHash) {
-      window.location.hash = targetHash;
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
     }
-    setActiveNav(scrollToAbout ? 'about' : state.view);
+  }
+
+  function startTrackPolling() {
+    stopPolling();
+    if (state.view !== 'track' || !state.trackedQuery) return;
+    pollTimer = setInterval(async () => {
+      try {
+        const res = await api(`/api/pickups?${state.trackedQuery}`);
+        state.trackedPickups = res.items;
+        if (state.view === 'track') render();
+      } catch {
+        // silent poll
+      }
+    }, 6000);
+  }
+
+  async function navigate(view) {
+    stopPolling();
+    state.view = view;
+    window.location.hash = `#${view}`;
+    setActiveNav(view);
     document.getElementById('main-nav').classList.remove('open');
 
-    if (state.view === 'home') {
-      await Promise.all([loadRates(), loadAnalytics()]);
-    } else if (state.view === 'rates') {
+    if (view === 'home') {
+      await Promise.all([loadRates(), loadAnalytics(), loadCoupons()]);
+    } else if (view === 'rates') {
       await loadRates();
-    } else if (state.view === 'pickup') {
-      if (state.rates.length === 0) await loadRates();
-    } else if (state.view === 'factories') {
+    } else if (view === 'pickup') {
+      await Promise.all([loadRates(), loadCoupons()]);
+    } else if (view === 'factories') {
       await loadSpareParts();
-    } else if (state.view === 'admin') {
-      await Promise.all([loadRates(), loadSpareParts(), loadAnalytics()]);
-      if (state.adminToken) {
-        await loadAdminOperations();
+    } else if (view === 'track') {
+      if (state.user) {
+        try {
+          const mine = await api('/api/pickups?mine=true');
+          state.myPickups = mine.items || [];
+        } catch {
+          state.myPickups = [];
+        }
       }
+      startTrackPolling();
+    } else if (view === 'picker') {
+      await loadPickerData();
+    } else if (view === 'admin') {
+      await loadAdminData();
     }
 
     render();
-    if (scrollToAbout) {
-      const aboutEl = document.getElementById('about-us');
-      if (aboutEl) {
-        aboutEl.scrollIntoView({ behavior: 'smooth' });
-        return;
-      }
-    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  async function loadAdminOperations() {
-    try {
-      const [pickupsRes, rfqsRes] = await Promise.all([
-        api('/api/pickups', { admin: true }),
-        api('/api/factory-rfqs', { admin: true }),
-      ]);
-      state.adminPickups = pickupsRes.items;
-      state.adminRfqs = rfqsRes.items;
-    } catch {
-      state.adminToken = '';
-      localStorage.removeItem('puranakart_admin_token');
+  // ===== Auth Modal Helpers =====
+  function openAuthModal(tab = 'login') {
+    const modal = document.getElementById('auth-modal');
+    modal.classList.remove('hidden');
+    switchAuthTab(tab);
+  }
+
+  function closeAuthModal() {
+    document.getElementById('auth-modal').classList.add('hidden');
+  }
+
+  function switchAuthTab(tab) {
+    document.querySelectorAll('.auth-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.authTab === tab);
+    });
+    document.getElementById('login-form').classList.toggle('hidden', tab !== 'login');
+    document.getElementById('signup-form').classList.toggle('hidden', tab !== 'signup');
+    document.getElementById('verify-email-form').classList.toggle('hidden', tab !== 'verify');
+    document.getElementById('auth-tabs').classList.toggle('hidden', tab === 'verify');
+    const title = document.getElementById('auth-modal-title');
+    if (title) {
+      title.textContent =
+        tab === 'login' ? 'Log In with Email' : tab === 'signup' ? 'Create Verified Account' : 'Verify Your Email';
     }
   }
 
+  // ===== Shared Cards =====
   function renderRateCard(item, showAddBtn = true) {
-    const effective = item.effectiveRate || item.currentRate;
+    const iconSvg = window.ReValoraIcons.getItemIcon(item.iconKey);
+    const rateDisplay = formatMoney(item.effectiveRate || item.currentRate);
     return `
       <article class="rate-card">
-        <div>
-          <div class="rate-card-top">
-            <span class="rate-category-tag">${escapeHtml(item.category)}</span>
-            ${item.badge ? `<span class="rate-badge">${escapeHtml(item.badge)}</span>` : ''}
-          </div>
-          <div class="rate-icon-box">${window.ReValoraIcons.getItemIcon(item.iconKey)}</div>
-          <h3>${escapeHtml(item.name)}</h3>
-          <p class="rate-note">${escapeHtml(item.note || '')}</p>
-          <div class="rate-factory-tag">
-            <strong>Factory Use:</strong> ${escapeHtml(item.factoryOutput)}
-          </div>
+        <div class="rate-card-top">
+          ${item.badge ? `<span class="rate-badge">${escapeHtml(item.badge)}</span>` : '<span></span>'}
+          ${item.spareBonusMax > 0 ? `<span class="bonus-chip">+${formatMoney(item.spareBonusMax)} spare bonus</span>` : ''}
         </div>
+        <div class="rate-icon">${iconSvg}</div>
+        <h4 class="rate-name">${escapeHtml(item.name)}</h4>
+        <p class="rate-note">${escapeHtml(item.note || item.factoryOutput)}</p>
+        <div class="rate-meta-line">Min qty: ${item.minQty || 1} ${escapeHtml(item.unit)} • Updated ${escapeHtml(item.updatedAgo || 'Today')}</div>
+        ${item.rejectNote ? `<div class="rate-meta-line" style="color:#b91c1c">Note: ${escapeHtml(item.rejectNote)}</div>` : ''}
         <div class="rate-price-pill">
-          <div>
-            <span class="price-old">${formatMoney(item.baseRate)}</span>
-            <span class="price-now">${formatMoney(effective)}/${escapeHtml(item.unit)}</span>
-          </div>
-          ${
-            showAddBtn
-              ? `<button type="button" class="btn btn-primary btn-sm add-rate-btn" data-id="${escapeHtml(item.id)}">+ Add</button>`
-              : ''
-          }
+          <span class="old-price">${formatMoney(item.baseRate)}</span>
+          <strong>${rateDisplay}/${escapeHtml(item.unit)}</strong>
         </div>
+        ${
+          showAddBtn
+            ? `<button type="button" class="btn btn-outline btn-sm btn-add-rate" data-add-id="${escapeHtml(item.id)}">+ Add to Pickup</button>`
+            : ''
+        }
       </article>
     `;
   }
 
+  function renderRejectStrip() {
+    return `
+      <div class="reject-strip">
+        <strong>What we do NOT accept (Reject List):</strong>
+        <div class="reject-pills">
+          ${state.rejectList.map((r) => `<span class="reject-pill">✕ ${escapeHtml(r)}</span>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // ===== View 1: Home =====
   function renderHome() {
     const popular = state.rates.filter((r) => r.popular).slice(0, 6);
-    const stats = state.analytics || { totalCategories: 10, totalRateItems: 24, sparePartSkus: 8 };
-    const categoryHighlights = [
-      { name: 'Newspapers', desc: 'Clean daily broadsheets & stacks', icon: 'newspaper' },
-      { name: 'Books & Pages', desc: 'Textbooks, notebooks, A4 pages', icon: 'books' },
-      { name: 'Boxes & Packaging', desc: 'Corrugated cartons & duplex', icon: 'boxes' },
-      { name: 'Clothes & Textiles', desc: 'Cotton, denim & bulk garments', icon: 'clothes' },
-      { name: 'Tools & Hardware', desc: 'Drills, wrenches, motors & bolts', icon: 'power-tool' },
-      { name: 'Electronics & E-Waste', desc: 'CPUs, laptops, UPS, batteries', icon: 'cpu' },
-      { name: 'Home Appliances', desc: 'ACs, fridges, washers & ovens', icon: 'ac' },
-      { name: 'Metals & Plastics', desc: 'Copper, iron, brass & HDPE', icon: 'metal' },
-    ];
+    const s = state.analytics || {
+      totalPickups: 3,
+      totalSellerPaid: 4059,
+      sparePartSkus: 8,
+      totalRateItems: 24,
+    };
 
     return `
-      <section class="hero">
-        <div class="floating-chip chip-tl">📰 Newspapers &amp; Books</div>
-        <div class="floating-chip chip-tr">🔧 Tools &amp; Spare Parts</div>
-        <div class="floating-chip chip-bl">👕 Clothes &amp; Cartons</div>
-        <div class="floating-chip chip-br">💻 Electronics &amp; Metals</div>
+      <section class="hero-section">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <span class="eyebrow">
+              <span class="freshness-chip"><span class="freshness-dot"></span>PKR Rates Updated ${escapeHtml(state.lastUpdatedAgo)}</span>
+            </span>
+            <h1>Sell Old Scrap at <span class="accent-teal">Fair PKR Rates</span> — We Supply <span class="accent-copper">Tested Factory Spares!</span></h1>
+            <p class="hero-lead">
+              Digital-scale doorstep pickup across Lahore, Karachi, Islamabad, Faisalabad, Sialkot &amp; Multan.
+              Instant <strong>JazzCash, Easypaisa, Bank or Wallet</strong> payouts with full-split invoice receipts.
+            </p>
 
-        <div class="container hero-inner">
-          <span class="hero-kicker">♻️ Recycle • Reuse • Renew — Fair Scrap Buying &amp; Factory Spare Parts</span>
-          <h1>Sell Old Goods &amp; Scrap at <span>Fair, Profitable Prices!</span></h1>
-          <p class="hero-sub">
-            puranaKart buys your old newspapers, books, boxes, clothes, tools, and electronics from your doorstep
-            with 100% digital weighing — and supplies sorted, tested spare parts &amp; raw materials to trusted factories.
-          </p>
+            <form id="hero-quick-form" class="quick-phone-pill">
+              <span class="country-code">+92</span>
+              <input type="tel" id="hero-phone-input" placeholder="Enter WhatsApp / mobile number" value="${escapeHtml(state.quickPhone)}" required />
+              <button type="submit" class="btn btn-primary">Schedule Pickup →</button>
+            </form>
 
-          <div class="hero-cta-row">
-            <a href="#about" data-nav="about" class="btn btn-primary">About puranaKart ↓</a>
-            <a href="#rates" data-nav="rates" class="btn btn-copper">Check Live Scrap Rates →</a>
-            <a href="#factories" data-nav="factories" class="btn btn-outline">Factory Spares (B2B)</a>
-          </div>
+            ${state.coupons.length > 0 ? `
+              <div class="promo-strip">
+                ${state.coupons.map((c) => `<span class="promo-chip">🎁 Code ${escapeHtml(c.code)}: ${escapeHtml(c.description)}</span>`).join('')}
+              </div>
+            ` : ''}
 
-          <div class="trust-strip">
-            <span class="trust-badge">★ 4.8 Seller Rating</span>
-            <span class="trust-badge">⚖️ 100% Digital Scale</span>
-            <span class="trust-badge">⚡ Instant Cash / Bank Payout</span>
-            <span class="trust-badge">🏭 Verified Manufacturing Partners</span>
-          </div>
-        </div>
-      </section>
-
-      <section class="section section-alt" id="about-us">
-        <div class="container">
-          <div class="section-head">
-            <div>
-              <span class="eyebrow">About Us</span>
-              <h2 class="section-title">What is puranaKart &amp; Why We Exist</h2>
+            <div class="trust-row">
+              <span><strong>4.9★</strong> Verified Scrap Heroes</span>
+              <span><strong>${s.totalRateItems}+</strong> Live PKR Items</span>
+              <span><strong>FREE</strong> Pickup above ${formatMoney(state.platformFeeWaiveAbove)}</span>
             </div>
-            <a href="#pickup" data-nav="pickup" class="btn btn-primary btn-sm">Schedule Free Pickup →</a>
           </div>
 
-          <div class="about-grid">
-            <div class="about-story-card">
-              <div>
-                <h3 style="margin-top:0; color:var(--teal-dark); font-size:1.3rem;">
-                  Fair Profit for Everyday Sellers. Reliable Spare Parts for Industries.
-                </h3>
-                <p>
-                  Most households, offices, bookshops, and workshops sell valuable old items at throwaway prices because
-                  traditional scrap buyers underweigh loads and treat reusable tools or electronics as plain junk.
-                </p>
-                <p>
-                  <strong>puranaKart</strong> solves both sides of the problem: we buy <strong>clothes, tools, electronics,
-                  book pages, newspapers, boxes, metals, and appliances</strong> at transparent live rates with digital scales
-                  so sellers earn genuine profit — and at our hub, we extract and bench-test working components to supply
-                  <strong>trusted factories &amp; manufacturing industries</strong> as affordable spare parts and clean feedstock.
-                </p>
-              </div>
-              <div class="weighing-points" style="margin-top:8px;">
-                <span style="background:var(--cream); color:var(--teal); border-color:var(--border);">✓ ${stats.totalCategories} Item Categories Covered</span>
-                <span style="background:var(--cream); color:var(--teal); border-color:var(--border);">✓ ${stats.sparePartSkus} Active Factory Spare SKUs</span>
-                <span style="background:var(--cream); color:var(--teal); border-color:var(--border);">✓ Zero Middleman Cuts</span>
-              </div>
+          <div class="hero-visual-card">
+            <div class="scale-banner-top">
+              <span class="badge-sand">100% Digital Scale Guarantee</span>
+              <span class="badge-teal">Zero Hidden Cuts</span>
             </div>
-
-            <div class="about-pillars">
-              <div class="about-pillar">
-                <h3>1. Transparent Seller Buyback</h3>
-                <p>Published per-kg and per-unit rates, calibrated digital scales at your doorstep, and instant payout via Bank, Wallet, or Cash.</p>
-              </div>
-              <div class="about-pillar" style="border-left-color:var(--copper);">
-                <h3>2. Everything Covered Under One Roof</h3>
-                <p>From newspapers, textbooks &amp; cardboard boxes to clothes, hand/power tools, CPUs, ACs, and workshop hardware.</p>
-              </div>
-              <div class="about-pillar">
-                <h3>3. Direct Factory &amp; Industry Supply</h3>
-                <p>Tested Grade A/B spare parts (motors, compressors, copper coils, bearings, PCBs) and Grade C raw bales delivered to verified plants.</p>
-              </div>
+            <div class="scale-svg-wrap">${window.ReValoraIcons.scaleIllustration}</div>
+            <div class="circular-mini-flow">
+              <div><strong>1. Book &amp; Lock Rate</strong><span>Snapshot guaranteed</span></div>
+              <div><strong>2. OTP + Digital Weigh</strong><span>Confirm live on phone</span></div>
+              <div><strong>3. Instant Payout</strong><span>Full-split PDF invoice</span></div>
             </div>
           </div>
         </div>
@@ -299,487 +428,284 @@
 
       <section class="section">
         <div class="container">
-          <div class="section-head">
+          <div class="section-head-row">
             <div>
-              <span class="eyebrow">Live Transparent Pricing</span>
-              <h2 class="section-title">Popular Scrap &amp; Spare-Part Rates</h2>
+              <span class="eyebrow">Today's Live Rate Card (${escapeHtml(state.city)})</span>
+              <h2>Popular Scrap &amp; Reusable Items</h2>
             </div>
-            <a href="#rates" data-nav="rates" class="btn btn-outline btn-sm">View all ${stats.totalRateItems} items →</a>
+            <a href="#rates" data-nav="rates" class="link-teal">View all ${s.totalRateItems} rates →</a>
           </div>
-
-          <div class="popular-strip">
-            ${popular
-              .map(
-                (item) => `
-              <div class="rate-card">
-                <div class="rate-icon-box">${window.ReValoraIcons.getItemIcon(item.iconKey)}</div>
-                <h3>${escapeHtml(item.name)}</h3>
-                <div class="rate-price-pill">
-                  <span class="price-now">${formatMoney(item.effectiveRate || item.currentRate)}/${escapeHtml(item.unit)}</span>
-                  <button type="button" class="btn btn-copper btn-sm add-rate-btn" data-id="${escapeHtml(item.id)}">+</button>
-                </div>
-              </div>
-            `
-              )
-              .join('')}
-          </div>
-          <p class="section-subtitle">*Rates adjust by city and increase 2x–3x when tools or electronics contain reusable factory spare parts.</p>
-        </div>
-      </section>
-
-      <section class="section" style="padding-top: 0;">
-        <div class="container">
-          <div class="promo-banner">
-            <div>
-              <span class="eyebrow">Seller Profit Guarantee</span>
-              <h3>Get up to 25% Extra Spare-Part Bonus on Working Tools, Motors &amp; Electronics!</h3>
-              <p>Plus a complimentary eco-kit or extra loyalty payout on pickups above Rs. 1,500.</p>
-            </div>
-            <a href="#pickup" data-nav="pickup" class="btn btn-primary">Book Pickup Now →</a>
-          </div>
-
-          <div class="weighing-card">
-            <div>
-              <span class="eyebrow" style="color:#D8EDE0;">Smart Scale Technology</span>
-              <h2>100% Weighing Accuracy Guaranteed</h2>
-              <p>
-                Our trained crew brings calibrated digital scales to your doorstep and inspects tools,
-                motors, and electronics transparently so you earn full scrap + spare-part profit before we leave.
-              </p>
-              <div class="weighing-points">
-                <span>✓ Calibrated Digital Scale</span>
-                <span>✓ Instant SMS/WhatsApp Receipt</span>
-                <span>✓ Zero Hidden Deductions</span>
-              </div>
-            </div>
-            <div style="text-align:center;">${window.ReValoraIcons.scaleIllustration}</div>
-          </div>
+          <div class="rate-grid">${popular.map((r) => renderRateCard(r)).join('')}</div>
+          ${renderRejectStrip()}
         </div>
       </section>
 
       <section class="section section-alt">
-        <div class="container">
-          <div class="section-head-center">
-            <span class="eyebrow">Fast &amp; Hassle-Free</span>
-            <h2 class="section-title">Best Value for Your Scrap in 3 Simple Steps</h2>
+        <div class="container dual-grid">
+          <div class="segment-card">
+            <span class="badge-teal">Households, Offices &amp; Workshops</span>
+            <h3>Fair Payouts + Verified Invoice Split</h3>
+            <p>Book a 2-hour doorstep slot, pick a free eco gift, apply promo codes like <strong>FIRST100</strong>, verify your picker with OTP/QR, and download a printable invoice receipt.</p>
+            <button type="button" class="btn btn-primary" data-nav="pickup">Book Free Pickup →</button>
           </div>
-          <div class="steps-grid">
-            <div class="step-card">
-              <div class="step-ring">📅</div>
-              <span class="step-num">Step 1</span>
-              <h3>Schedule Pickup</h3>
-              <p>Pick your items from Newspapers, Books, Boxes, Clothes, Tools, or Electronics and choose a 2-hour slot.</p>
-            </div>
-            <div class="step-card">
-              <div class="step-ring">🚚</div>
-              <span class="step-num">Step 2</span>
-              <h3>Trained Crew Weighs &amp; Inspects</h3>
-              <p>We weigh bulk scrap digitally and test motors, tools, and CPUs to unlock higher spare-part payouts.</p>
-            </div>
-            <div class="step-card">
-              <div class="step-ring">💸</div>
-              <span class="step-num">Step 3</span>
-              <h3>Instant Payment Before We Leave</h3>
-              <p>Receive immediate payment via Bank Transfer, Mobile Wallet, or Cash right at your doorstep.</p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="container">
-          <div class="section-head-center">
-            <span class="eyebrow">All-In-One Coverage</span>
-            <h2 class="section-title">Recyclables &amp; Spare-Source Items We Pick</h2>
-            <p class="section-subtitle">Newspapers | Books &amp; Pages | Boxes | Clothes | Tools | Electronics | Appliances | Metals | Plastics</p>
-          </div>
-
-          <div class="popular-strip" style="margin-bottom:24px;">
-            ${categoryHighlights
-              .map(
-                (cat) => `
-              <div class="rate-card" style="text-align:center;">
-                <div class="rate-icon-box">${window.ReValoraIcons.getItemIcon(cat.icon)}</div>
-                <h3>${escapeHtml(cat.name)}</h3>
-                <p class="rate-note" style="margin-bottom:0;">${escapeHtml(cat.desc)}</p>
-              </div>
-            `
-              )
-              .join('')}
-          </div>
-
-          <div style="text-align:center;">
-            <a href="#rates" data-nav="rates" class="btn btn-primary">See Full Price List →</a>
-          </div>
-        </div>
-      </section>
-
-      <section class="section section-alt">
-        <div class="container">
-          <div class="section-head-center">
-            <span class="eyebrow">Circular Supply Chain</span>
-            <h2 class="section-title">From Your Doorstep to Trusted Manufacturing Industries</h2>
-          </div>
-
-          <div class="journey-grid" style="margin-bottom:28px;">
-            <div class="journey-card">
-              <span class="journey-step-tag">01 Collection</span>
-              <h4>Fair Seller Buyback</h4>
-              <p>Collected cleanly from homes, offices, bookshops, and workshops with full digital receipts.</p>
-            </div>
-            <div class="journey-card">
-              <span class="journey-step-tag">02 Dismantling</span>
-              <h4>Spare-Part Extraction</h4>
-              <p>Hub technicians extract working motors, compressors, bearings, copper windings, and PCBs.</p>
-            </div>
-            <div class="journey-card">
-              <span class="journey-step-tag">03 Grading</span>
-              <h4>Quality Bench Testing</h4>
-              <p>Every item is graded (Grade A Working Spare, Grade B Salvage, Grade C Sorted Raw Feedstock).</p>
-            </div>
-            <div class="journey-card">
-              <span class="journey-step-tag">04 Factory Supply</span>
-              <h4>Direct Industry Dispatch</h4>
-              <p>Supplied to verified factories and mills at 30–60% lower cost than virgin OEM parts.</p>
-            </div>
-          </div>
-
-          <div class="audience-grid">
-            <div class="audience-card">
-              <span class="eyebrow">For Households, Shops &amp; Workshops</span>
-              <h3>Earn Maximum Profit on Old Items</h3>
-              <ul class="audience-list">
-                <li>Transparent live rates per kg and per unit across all 10 categories</li>
-                <li>Working tools, drills, motors, and electronics pay extra spare-part bonus</li>
-                <li>Free AC deinstallation and doorstep heavy appliance pickup</li>
-              </ul>
-              <a href="#pickup" data-nav="pickup" class="btn btn-copper">Schedule a Pickup →</a>
-            </div>
-
-            <div class="audience-card audience-card-factory">
-              <span class="eyebrow" style="color:#D8EDE0;">For Factories &amp; Manufacturing Plants</span>
-              <h3>Source Tested Spare Parts &amp; Bulk Feedstock</h3>
-              <ul class="audience-list">
-                <li>${stats.sparePartSkus}+ active graded SKUs: AC motors, HVAC compressors, copper coils, bearings</li>
-                <li>Bulk pressed OCC cardboard bales, white book pulp, &amp; cotton wiping rags</li>
-                <li>Verified quality specs, bulk RFQ pricing, and recurring monthly contracts</li>
-              </ul>
-              <a href="#factories" data-nav="factories" class="btn btn-sand">Explore Factory Spares Portal →</a>
-            </div>
+          <div class="segment-card segment-card-dark">
+            <span class="badge-sand">Factories &amp; Industries (B2B)</span>
+            <h3>Tested Grade A/B/C Spare Parts</h3>
+            <p>Source refurbished motors, HVAC compressors, copper winding coils, cotton wiping rags, and pressed OCC cardboard bales directly from our sorting hubs.</p>
+            <button type="button" class="btn btn-copper" data-nav="factories">Browse Factory Spares (${s.sparePartSkus} SKUs) →</button>
           </div>
         </div>
       </section>
     `;
   }
 
+  // ===== View 2: Rates =====
   function renderRatesView() {
     return `
       <section class="section">
         <div class="container">
-          <div class="section-head">
+          <div class="section-head-row">
             <div>
-              <span class="eyebrow">Live Area-Wise Rate Card</span>
-              <h1 class="section-title">Scrap &amp; Reusable Item Rates</h1>
-              <p class="section-subtitle">Select items to estimate your instant payout and add them directly to your pickup bag.</p>
+              <span class="eyebrow">Live Rate Discovery • Neon Postgres</span>
+              <h2>Pakistan Scrap Rate Card (${escapeHtml(state.city)})</h2>
             </div>
-            <a href="#pickup" data-nav="pickup" class="btn btn-copper">Go to Pickup Bag (${state.cart.length}) →</a>
+            <span class="freshness-chip"><span class="freshness-dot"></span>Updated ${escapeHtml(state.lastUpdatedAgo)}</span>
           </div>
 
           <div class="filter-bar">
-            <div class="filter-controls">
-              <input
-                type="search"
-                id="rate-search-input"
-                class="input"
-                style="min-width:240px; flex:1;"
-                placeholder="Search Newspaper, Books, Clothes, Drill, CPU, Boxes..."
-                value="${escapeHtml(state.rateQuery)}"
-              />
-              <select id="rate-city-select">
-                ${state.zones
-                  .map(
-                    (z) =>
-                      `<option value="${escapeHtml(z)}" ${z === state.city ? 'selected' : ''}>City: ${escapeHtml(z)}</option>`
-                  )
-                  .join('')}
-              </select>
-            </div>
-            <button type="button" class="btn btn-outline btn-sm" id="otp-quick-btn">Quick Seller OTP Verify</button>
+            <select id="rates-city-select">
+              ${state.zones.map((z) => `<option value="${escapeHtml(z)}" ${z === state.city ? 'selected' : ''}>${escapeHtml(z)}</option>`).join('')}
+            </select>
+            <input type="search" id="rates-search-input" placeholder="Search akhbar, gatta, copper, loha, AC, laptop..." value="${escapeHtml(state.rateQuery)}" />
           </div>
 
-          <div class="tabs-row">
-            ${state.categories
-              .map(
-                (cat) => `
-              <button type="button" class="tab-pill rate-cat-tab ${cat === state.selectedCategory ? 'active' : ''}" data-cat="${escapeHtml(cat)}">
-                ${escapeHtml(cat)}
-              </button>
-            `
-              )
-              .join('')}
+          <div class="category-tabs">
+            ${state.categories.map((cat) => `<button type="button" class="cat-tab ${cat === state.selectedCategory ? 'active' : ''}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`).join('')}
           </div>
 
-          ${
-            state.rates.length === 0
-              ? `<div class="panel-card"><p>No matching items found. Try clearing your search filter.</p></div>`
-              : `<div class="rates-grid">${state.rates.map((r) => renderRateCard(r, true)).join('')}</div>`
-          }
+          <div class="rate-grid">
+            ${state.rates.length > 0 ? state.rates.map((r) => renderRateCard(r)).join('') : '<p class="empty-msg">No items match your filter.</p>'}
+          </div>
+          ${renderRejectStrip()}
         </div>
       </section>
     `;
   }
 
+  // ===== View 3: Schedule Pickup =====
   function renderPickupView() {
-    const subtotal = state.cart.reduce((sum, item) => sum + item.unitRate * item.estQty, 0);
-    const potentialBonus = state.cart.reduce(
-      (sum, item) => sum + Math.round((item.spareBonusMax || 0) * Math.min(item.estQty, 3) * 0.5),
-      0
-    );
-    const today = new Date().toISOString().slice(0, 10);
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const { gross, totalKg, fee, couponBonus, netEstimate } = getCartTotals();
+
+    if (state.lastBooking) {
+      const b = state.lastBooking;
+      return `
+        <section class="section">
+          <div class="container narrow-box">
+            <div class="confirm-card">
+              <span class="badge-teal">Pickup Confirmed &amp; Rate Locked!</span>
+              <h2>Booking Code: <code>${escapeHtml(b.orderNo)}</code></h2>
+              <p>Share this OTP / QR code with your Scrap Hero at the doorstep before weighing begins.</p>
+              <div class="doorstep-verify-card">
+                <div>
+                  <div style="font-size:12px;opacity:.85">Doorstep Verification OTP</div>
+                  <div class="otp-big">${escapeHtml(b.otpCode)}</div>
+                </div>
+                <div>
+                  <div style="font-size:12px;opacity:.85">QR Token</div>
+                  <div class="qr-badge">${escapeHtml(b.qrToken)}</div>
+                </div>
+              </div>
+              <div class="fee-summary-box">
+                <div class="fee-row"><span>Estimated Gross Value</span><strong>${formatMoney(b.estimatedTotal)}</strong></div>
+                <div class="fee-row"><span>Upfront Platform Fee</span><strong>${b.platformFee > 0 ? '- ' + formatMoney(b.platformFee) : 'FREE'}</strong></div>
+                ${b.couponDiscount > 0 ? `<div class="fee-row"><span>Coupon Bonus (${escapeHtml(b.couponCode)})</span><strong style="color:#158a24">+ ${formatMoney(b.couponDiscount)}</strong></div>` : ''}
+                <div class="fee-row total"><span>Est. Net Payout (${escapeHtml(b.payoutMethod)})</span><span>${formatMoney(b.estimatedTotal + b.couponDiscount - b.platformFee)}</span></div>
+              </div>
+              <div class="picker-actions-row">
+                <button type="button" class="btn btn-primary" id="view-created-track-btn">Track This Pickup →</button>
+                <button type="button" class="btn btn-outline" id="book-another-btn">Book Another</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      `;
+    }
 
     return `
       <section class="section">
-        <div class="container">
-          <div class="section-head">
-            <div>
-              <span class="eyebrow">Doorstep Collection</span>
-              <h1 class="section-title">Schedule Your Scrap &amp; Spare-Part Pickup</h1>
-            </div>
-            <a href="#rates" data-nav="rates" class="btn btn-outline btn-sm">+ Browse More Items</a>
-          </div>
+        <div class="container pickup-layout">
+          <div class="panel-card">
+            <span class="eyebrow">Step 1 — Your Scrap Basket</span>
+            <h2>Items for Doorstep Pickup</h2>
+            <p class="muted">Rates are locked at booking. If market rate rises on pickup day, you get the HIGHER rate automatically!</p>
 
-          ${
-            state.lastBooking
-              ? `
-            <div class="promo-banner" style="margin-bottom:24px;">
-              <div>
-                <span class="eyebrow">Booking Confirmed</span>
-                <h3>Booking Code: ${escapeHtml(state.lastBooking.bookingCode)}</h3>
-                <p>
-                  Scheduled for <strong>${escapeHtml(state.lastBooking.slotDate)}</strong> (${escapeHtml(state.lastBooking.slotWindow)}) in
-                  <strong>${escapeHtml(state.lastBooking.city)}</strong>. Estimated Payout:
-                  <strong>${formatMoney(state.lastBooking.estimatedTotal + state.lastBooking.sparePartBonus)}</strong>
-                </p>
-              </div>
-              <button type="button" class="btn btn-primary track-this-btn" data-code="${escapeHtml(state.lastBooking.bookingCode)}">Track Booking →</button>
-            </div>
-          `
-              : ''
-          }
-
-          <div class="two-col-layout">
-            <div class="panel-card">
-              <h2 style="margin-top:0; color:var(--teal-dark);">1. Seller &amp; Address Details</h2>
-              <form id="pickup-booking-form" class="form-stack">
-                <div class="form-row-2">
-                  <label>
-                    <span>Your Full Name / Shop Name *</span>
-                    <input type="text" id="pkp-name" required placeholder="e.g. Hamza Tariq / Al-Noor Books" />
-                  </label>
-                  <label>
-                    <span>Mobile Number *</span>
-                    <input type="tel" id="pkp-phone" required value="${escapeHtml(state.quickPhone)}" placeholder="+92 300 1234567" />
-                  </label>
-                </div>
-
-                <div class="form-row-2">
-                  <label>
-                    <span>City *</span>
-                    <select id="pkp-city">
-                      ${state.zones
-                        .filter((z) => z !== 'All Cities')
-                        .map((z) => `<option value="${escapeHtml(z)}" ${z === state.city ? 'selected' : ''}>${escapeHtml(z)}</option>`)
-                        .join('')}
-                    </select>
-                  </label>
-                  <label>
-                    <span>Preferred Payout Method *</span>
-                    <select id="pkp-payout">
-                      <option value="Bank Transfer">Instant Bank Transfer</option>
-                      <option value="Mobile Wallet">JazzCash / Easypaisa Wallet</option>
-                      <option value="Cash">Cash on Spot</option>
-                    </select>
-                  </label>
-                </div>
-
-                <label>
-                  <span>Full Pickup Address *</span>
-                  <input type="text" id="pkp-address" required placeholder="House / Shop #, Street, Block / Sector" />
-                </label>
-
-                <div class="form-row-2">
-                  <label>
-                    <span>Pickup Date *</span>
-                    <input type="date" id="pkp-date" required min="${today}" value="${today}" />
-                  </label>
-                  <label>
-                    <span>Time Window *</span>
-                    <select id="pkp-slot">
-                      <option value="09:00 AM - 11:00 AM">09:00 AM - 11:00 AM</option>
-                      <option value="11:00 AM - 01:00 PM" selected>11:00 AM - 01:00 PM</option>
-                      <option value="02:00 PM - 04:00 PM">02:00 PM - 04:00 PM</option>
-                      <option value="04:00 PM - 06:00 PM">04:00 PM - 06:00 PM</option>
-                    </select>
-                  </label>
-                </div>
-
-                <label style="flex-direction:row; align-items:center; gap:10px; background:var(--cream); padding:12px; border-radius:12px; border:1px solid var(--sand);">
-                  <input type="checkbox" id="pkp-spares-flag" checked />
-                  <span>My items include working/reusable <strong>tools, motors, or electronics</strong> (unlock spare-part bonus evaluation)</span>
-                </label>
-
-                <label>
-                  <span>Notes for Crew (Optional)</span>
-                  <textarea id="pkp-notes" rows="2" placeholder="e.g. 2nd floor, need AC deinstallation, or 20 kg old textbooks"></textarea>
-                </label>
-
-                <button type="submit" class="btn btn-primary">Confirm Free Doorstep Pickup →</button>
-              </form>
-            </div>
-
-            <div class="panel-card">
-              <h2 style="margin-top:0; color:var(--teal-dark);">2. Your Pickup Bag (${state.cart.length})</h2>
-              <div style="display:flex; gap:8px; margin-bottom:14px;">
-                <select id="quick-add-rate-select" style="flex:1;">
-                  <option value="">-- Quick Add Item --</option>
-                  ${state.rates
-                    .map(
-                      (r) =>
-                        `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${formatMoney(r.effectiveRate || r.currentRate)}/${escapeHtml(r.unit)})</option>`
-                    )
-                    .join('')}
-                </select>
-                <button type="button" class="btn btn-copper btn-sm" id="quick-add-rate-btn">Add</button>
-              </div>
-
-              ${
-                state.cart.length === 0
-                  ? `<p class="section-subtitle">Your pickup bag is empty. Quick-add items above or browse the <a href="#rates" data-nav="rates" style="color:var(--copper-dark); font-weight:700;">Scrap Rates page</a>.</p>`
-                  : `
-                  <div>
+            ${
+              state.cart.length === 0
+                ? `<div class="empty-box">Your bag is empty. Add items from the rate list below or <a href="#rates" data-nav="rates" class="link-teal">browse full rates</a>.</div>`
+                : `<div class="cart-list">
                     ${state.cart
                       .map(
-                        (item, idx) => `
-                      <div class="basket-item-row">
-                        <div>
-                          <strong style="font-size:0.9rem;">${escapeHtml(item.name)}</strong>
-                          <div style="font-size:0.78rem; color:var(--muted);">${formatMoney(item.unitRate)} / ${escapeHtml(item.unit)}</div>
-                        </div>
-                        <div class="qty-control">
-                          <input type="number" min="1" step="0.5" class="cart-qty-input" data-idx="${idx}" value="${item.estQty}" />
-                          <span style="font-size:0.8rem;">${escapeHtml(item.unit)}</span>
-                          <button type="button" class="modal-close cart-remove-btn" data-idx="${idx}" title="Remove">✕</button>
-                        </div>
-                      </div>
-                    `
+                        (c, idx) => `
+                        <div class="cart-row">
+                          <div>
+                            <strong>${escapeHtml(c.name)}</strong>
+                            <div class="muted">${formatMoney(c.unitRate)}/${escapeHtml(c.unit)} (locked)</div>
+                          </div>
+                          <div class="cart-qty-wrap">
+                            <input type="number" min="0.5" step="0.5" value="${c.estQty}" data-cart-idx="${idx}" class="cart-qty-input" />
+                            <span>${escapeHtml(c.unit)}</span>
+                            <button type="button" class="btn-icon-del" data-remove-idx="${idx}">✕</button>
+                          </div>
+                        </div>`
                       )
                       .join('')}
-                  </div>
+                  </div>`
+            }
 
-                  <div class="part-meta-box" style="margin-top:16px;">
-                    <div><strong>Base Scrap Estimate:</strong> ${formatMoney(subtotal)}</div>
-                    <div><strong>Est. Spare-Part Bonus:</strong> + ${formatMoney(potentialBonus)}</div>
-                    <div style="font-size:1.05rem; color:var(--teal-dark); margin-top:6px;">
-                      <strong>Total Potential Payout: ${formatMoney(subtotal + potentialBonus)}</strong>
-                    </div>
-                  </div>
-                `
-              }
+            <div class="quick-add-wrap" style="margin-top:14px">
+              <label><span>Quick Add Item</span>
+                <select id="quick-add-select">
+                  <option value="">-- Select item to add --</option>
+                  ${state.rates.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${formatMoney(r.effectiveRate)}/${escapeHtml(r.unit)})</option>`).join('')}
+                </select>
+              </label>
             </div>
+
+            ${totalKg > 0 && totalKg < state.minFreePickupKg && gross < state.platformFeeWaiveAbove ? `
+              <div class="warn-min-kg">⚠ Total weight is ${totalKg.toFixed(1)} kg (below ${state.minFreePickupKg} kg free pickup threshold). Add more items or total Rs. ${state.platformFeeWaiveAbove.toLocaleString()}+ to waive the Rs. ${state.platformFeeFlat} pickup fee!</div>
+            ` : ''}
+
+            <div style="margin-top:14px">
+              <label><span>Have a Promo / Bonus Coupon?</span></label>
+              <div class="coupon-row">
+                <input type="text" id="coupon-code-input" placeholder="e.g. FIRST100, BULK10, CLEAN50" value="${escapeHtml(state.appliedCoupon ? state.appliedCoupon.code : '')}" />
+                <button type="button" class="btn btn-outline btn-sm" id="apply-coupon-btn">Apply</button>
+              </div>
+              ${state.appliedCoupon ? `<div class="rate-meta-line" style="color:#158a24;font-weight:700">✓ Applied ${escapeHtml(state.appliedCoupon.code)}: +${formatMoney(state.appliedCoupon.bonusAmount)} extra bonus!</div>` : ''}
+            </div>
+
+            <div class="fee-summary-box">
+              <div class="fee-row"><span>Estimated Scrap Value</span><strong>${formatMoney(gross)}</strong></div>
+              <div class="fee-row"><span>Upfront Platform Fee (Free ≥ ${formatMoney(state.platformFeeWaiveAbove)})</span><strong>${fee > 0 ? '- ' + formatMoney(fee) : 'FREE'}</strong></div>
+              ${couponBonus > 0 ? `<div class="fee-row"><span>Coupon Bonus</span><strong style="color:#158a24">+ ${formatMoney(couponBonus)}</strong></div>` : ''}
+              <div class="fee-row total"><span>Estimated Net Payout</span><span>${formatMoney(netEstimate)}</span></div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <span class="eyebrow">Step 2 — Address, Slot &amp; Payout</span>
+            <h2>Schedule Pickup</h2>
+            <form id="pickup-form" class="form-stack">
+              <div class="form-row-2">
+                <label><span>Your Name *</span><input type="text" id="pkp-name" required value="${escapeHtml(state.user ? state.user.name : '')}" placeholder="Full name" /></label>
+                <label><span>Mobile (+92) *</span><input type="tel" id="pkp-phone" required value="${escapeHtml(state.quickPhone || (state.user && state.user.phone) || '')}" placeholder="+92 300 1234567" /></label>
+              </div>
+              <div class="form-row-2">
+                <label><span>City *</span>
+                  <select id="pkp-city">
+                    ${state.serviceCities.map((c) => `<option value="${escapeHtml(c)}" ${c === state.city ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                  </select>
+                </label>
+                <label><span>Pickup Type *</span>
+                  <select id="pkp-type">
+                    <option value="home">Home Doorstep</option>
+                    <option value="society_gate">Society Gate / Plaza</option>
+                    <option value="office">Office Clearance</option>
+                    <option value="workshop">Workshop / Bulk</option>
+                  </select>
+                </label>
+              </div>
+              <label><span>Complete Address *</span><input type="text" id="pkp-address" required placeholder="House/Plot, Street, Sector / Block" /></label>
+              <div class="form-row-2">
+                <label><span>Landmark</span><input type="text" id="pkp-landmark" placeholder="Near mosque / market" /></label>
+                <label><span>Floor</span><input type="text" id="pkp-floor" placeholder="Ground / 2nd Floor" /></label>
+              </div>
+              <div class="form-row-2">
+                <label><span>Pickup Date *</span><input type="date" id="pkp-date" required value="${tomorrow}" /></label>
+                <label><span>2-Hour Slot *</span>
+                  <select id="pkp-slot">
+                    <option>09:00 AM - 11:00 AM</option>
+                    <option selected>11:00 AM - 01:00 PM</option>
+                    <option>02:00 PM - 04:00 PM</option>
+                    <option>04:00 PM - 06:00 PM</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row-2">
+                <label><span>Instant Payout Method *</span>
+                  <select id="pkp-payout">
+                    ${state.payoutMethods.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+                  </select>
+                </label>
+                <label><span>Account / Wallet No.</span><input type="text" id="pkp-account" placeholder="JazzCash / IBAN / mobile" /></label>
+              </div>
+              <label><span>Choose a Free Eco Gift</span>
+                <select id="pkp-gift">
+                  ${state.freeGifts.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.label)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="checkbox-line">
+                <input type="checkbox" id="pkp-spares" />
+                <span>Include working tools / electronics / motors for <strong>extra spare-part bonus</strong></span>
+              </label>
+              ${state.blobConfigured && state.user ? `
+                <label><span>Optional Photo of Scrap / Tools (Vercel Blob)</span>
+                  <input type="file" id="pkp-photo-file" accept="image/*" />
+                  ${state.bookingPhotoUrl ? `<img src="${escapeHtml(state.bookingPhotoUrl)}" class="scale-thumb" alt="Uploaded" style="margin-top:6px" />` : ''}
+                </label>
+              ` : ''}
+              <label><span>Special Instructions</span><textarea id="pkp-notes" rows="2" placeholder="Gate code, heavy AC deinstallation, parking note..."></textarea></label>
+              <button type="submit" class="btn btn-primary btn-block">Confirm Pickup &amp; Lock Rates</button>
+            </form>
           </div>
         </div>
       </section>
     `;
   }
 
+  // ===== View 4: Factory Spares (B2B) =====
   function renderFactoriesView() {
     return `
       <section class="section">
         <div class="container">
-          <div class="weighing-card" style="margin-bottom:26px;">
+          <div class="section-head-row">
             <div>
-              <span class="eyebrow" style="color:#D8EDE0;">B2B Manufacturing &amp; Industrial Supply</span>
-              <h2>Tested Spare Parts &amp; Sorted Raw Feedstock for Factories</h2>
-              <p>
-                Every lot collected from sellers is sorted, dismantled, and quality-graded at our central hub.
-                Factories source tested motors, compressors, copper windings, bearings, cotton wiping rags, and baled OCC cardboard at 30–60% savings.
-              </p>
-              <div class="weighing-points">
-                <span>Grade A: Bench-Tested Working</span>
-                <span>Grade B: Refurbishable Spares</span>
-                <span>Grade C: Clean Raw Feedstock</span>
-              </div>
+              <span class="eyebrow">Circular B2B Industrial Supply</span>
+              <h2>Tested Spare Parts &amp; Raw Feedstock for Factories</h2>
             </div>
-            <div class="panel-card" style="color:var(--text);">
-              <strong style="color:var(--teal-dark);">Trusted Factory Verification</strong>
-              <p style="font-size:0.84rem; color:var(--muted); margin:6px 0 12px;">
-                All B2B buyers receive QA test sheets, moisture/purity checks, and tax invoices.
-              </p>
-              <a href="#home" data-nav="home" class="btn btn-sand btn-sm">How Our Circular Hub Works</a>
-            </div>
+            <button type="button" class="btn btn-outline btn-sm" data-nav="pickup">Sell Workshop Scrap →</button>
           </div>
 
           <div class="filter-bar">
-            <div class="filter-controls">
-              <input
-                type="search"
-                id="spare-search-input"
-                class="input"
-                style="min-width:240px; flex:1;"
-                placeholder="Search SKU, motor, compressor, copper, cotton rags, cardboard bales..."
-                value="${escapeHtml(state.spareQuery)}"
-              />
-              <select id="spare-grade-select">
-                ${['All', 'Grade A', 'Grade B', 'Grade C']
-                  .map((g) => `<option value="${g}" ${g === state.selectedGrade ? 'selected' : ''}>${g === 'All' ? 'All Quality Grades' : g}</option>`)
-                  .join('')}
-              </select>
-            </div>
+            <select id="spare-grade-select">
+              ${['All', 'Grade A', 'Grade B', 'Grade C'].map((g) => `<option value="${g}" ${g === state.selectedGrade ? 'selected' : ''}>${g}</option>`).join('')}
+            </select>
+            <input type="search" id="spare-search-input" placeholder="Search motors, compressor, copper, cardboard bales..." value="${escapeHtml(state.spareQuery)}" />
           </div>
 
-          <div class="tabs-row">
-            ${state.spareCategories
-              .map(
-                (cat) => `
-              <button type="button" class="tab-pill spare-cat-tab ${cat === state.selectedSpareCat ? 'active' : ''}" data-cat="${escapeHtml(cat)}">
-                ${escapeHtml(cat)}
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-
-          <div class="parts-grid">
+          <div class="spare-grid">
             ${state.spareParts
-              .map((part) => {
-                const gradeCls = part.grade === 'Grade A' ? 'grade-a' : part.grade === 'Grade B' ? 'grade-b' : 'grade-c';
-                return `
-                  <article class="part-card">
-                    <div>
-                      <div class="rate-card-top">
-                        <span class="grade-badge ${gradeCls}">${escapeHtml(part.grade)}</span>
-                        <span class="rate-category-tag">${escapeHtml(part.sku)}</span>
-                      </div>
-                      <h3 style="margin:6px 0; color:var(--teal-dark); font-size:1.02rem;">${escapeHtml(part.title)}</h3>
-                      <p class="rate-note"><strong>Source:</strong> ${escapeHtml(part.sourceOrigin)}</p>
-
-                      <div class="part-meta-box">
-                        <div><strong>Target Industry:</strong> ${escapeHtml(part.targetIndustry)}</div>
-                        <div><strong>QA Spec:</strong> ${escapeHtml(part.testedSpec)}</div>
-                        <div><strong>In Stock:</strong> ${part.availableQty} ${escapeHtml(part.unit)} (Min Order: ${part.minOrderQty})</div>
-                      </div>
-                    </div>
-
-                    <div class="rate-price-pill">
-                      <div>
-                        <span style="font-size:0.75rem; color:var(--muted); display:block;">B2B Wholesale</span>
-                        <span class="price-now">${formatMoney(part.pricePerUnit)}/${escapeHtml(part.unit)}</span>
-                      </div>
-                      <button type="button" class="btn btn-copper btn-sm open-rfq-btn" data-part-id="${escapeHtml(part.id)}">Request Quote</button>
-                    </div>
-                  </article>
-                `;
-              })
+              .map(
+                (sp) => `
+              <article class="spare-card">
+                <div class="spare-head">
+                  <span class="grade-badge grade-${sp.grade.slice(-1).toLowerCase()}">${escapeHtml(sp.grade)}</span>
+                  <span class="sku-tag">${escapeHtml(sp.sku)}</span>
+                </div>
+                <h3>${escapeHtml(sp.title)}</h3>
+                <p class="muted">${escapeHtml(sp.testedSpec)}</p>
+                <div class="spare-meta">
+                  <div><strong>Origin:</strong> ${escapeHtml(sp.sourceOrigin)}</div>
+                  <div><strong>For:</strong> ${escapeHtml(sp.targetIndustry)}</div>
+                  <div><strong>Stock:</strong> ${sp.availableQty.toLocaleString()} ${escapeHtml(sp.unit)} (MOQ: ${sp.minOrderQty})</div>
+                </div>
+                <div class="spare-footer">
+                  <strong class="spare-price">${formatMoney(sp.pricePerUnit)} / ${escapeHtml(sp.unit)}</strong>
+                  <button type="button" class="btn btn-copper btn-sm btn-open-rfq" data-part-id="${escapeHtml(sp.id)}">Request Quote</button>
+                </div>
+              </article>`
+              )
               .join('')}
           </div>
         </div>
@@ -787,76 +713,222 @@
     `;
   }
 
+  // ===== View 5: Track Pickup =====
+  function renderPickupTrackerCard(p) {
+    const steps = p.stepperSteps || [];
+    const currentIdx = p.stepIndex ?? 0;
+    const isCancelled = ['CANCELLED_BY_USER', 'REJECTED'].includes(p.status);
+    const waText = encodeURIComponent(`Hey neighbours! I just scheduled a digital-scale scrap pickup on puranaKart (${p.orderNo}) for ${p.slotDate}. Join & earn extra!`);
+
+    return `
+      <div class="track-card" style="margin-bottom:20px">
+        <div class="track-head">
+          <div>
+            <h3>${escapeHtml(p.orderNo)} — ${escapeHtml(p.sellerName)}</h3>
+            <div class="muted">${escapeHtml(p.city)} • ${escapeHtml(p.slotDate)} (${escapeHtml(p.slotWindow)}) • ${escapeHtml(p.pickupType)}</div>
+          </div>
+          <span class="status-badge">${escapeHtml(p.statusLabel || p.status)}</span>
+        </div>
+
+        ${!isCancelled && steps.length > 0 ? `
+          <div class="order-stepper">
+            ${steps.map((st, idx) => `
+              <div class="stepper-item ${idx < currentIdx ? 'done' : idx === currentIdx ? 'current' : ''}">
+                <div class="stepper-dot">${idx < currentIdx ? '✓' : idx + 1}</div>
+                <div class="stepper-label">${escapeHtml(st.label)}</div>
+              </div>`).join('')}
+          </div>` : ''}
+
+        ${!isCancelled && p.status !== 'COMPLETED' ? `
+          <div class="doorstep-verify-card">
+            <div>
+              <div style="font-size:12px;opacity:.85">Show this OTP to your Scrap Hero on arrival</div>
+              <div class="otp-big">${escapeHtml(p.otpCode)}</div>
+            </div>
+            <div>
+              <div style="font-size:12px;opacity:.85">QR Verification Token</div>
+              <div class="qr-badge">${escapeHtml(p.qrToken)}</div>
+            </div>
+          </div>` : ''}
+
+        ${p.picker ? `
+          <div class="fee-summary-box" style="margin-bottom:12px">
+            <strong>Assigned Scrap Hero:</strong> ${escapeHtml(p.picker.name)} • ${escapeHtml(p.picker.phone)} • ${escapeHtml(p.picker.vehicleNo)} • ★ ${p.picker.rating}
+          </div>` : ''}
+
+        <table class="data-table">
+          <thead><tr><th>Item</th><th>Est. Qty</th><th>Actual Weight</th><th>Rate (Locked)</th><th>Proof</th></tr></thead>
+          <tbody>
+            ${p.items.map((it) => `
+              <tr>
+                <td>${escapeHtml(it.name)}</td>
+                <td>${it.declaredQty} ${escapeHtml(it.unit)}</td>
+                <td><strong>${it.actualQty !== null ? `${it.actualQty} ${escapeHtml(it.unit)}` : 'Pending'}</strong></td>
+                <td>${formatMoney(it.finalRate ?? it.rateSnapshot)}</td>
+                <td>${it.scalePhotoUrl ? `<a href="${escapeHtml(it.scalePhotoUrl)}" target="_blank"><img src="${escapeHtml(it.scalePhotoUrl)}" class="scale-thumb" alt="Scale proof" /></a>` : '—'}</td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+
+        ${p.status === 'WEIGHING' ? `
+          <div class="verify-banner" style="margin-top:12px">
+            <strong>Live Digital Weights Ready!</strong> Check the actual quantities and scale proof above, then confirm to receive your instant payout &amp; invoice.
+            <div style="margin-top:8px">
+              <button type="button" class="btn btn-primary btn-sm btn-confirm-weight" data-pickup-id="${escapeHtml(p.id)}">✓ Confirm Weight &amp; Get Paid Instantly</button>
+            </div>
+          </div>` : ''}
+
+        ${p.invoice ? `
+          <div class="invoice-split-card">
+            <h4>Full-Split Invoice (${escapeHtml(p.invoice.invoiceNo)})</h4>
+            <div class="fee-row"><span>Gross Scrap Value</span><strong>${formatMoney(p.invoice.grossAmount)}</strong></div>
+            ${p.invoice.sparePartBonus > 0 ? `<div class="fee-row"><span>Spare-Part Bonus</span><strong style="color:#158a24">+ ${formatMoney(p.invoice.sparePartBonus)}</strong></div>` : ''}
+            ${p.invoice.couponDiscount > 0 ? `<div class="fee-row"><span>Coupon Bonus</span><strong style="color:#158a24">+ ${formatMoney(p.invoice.couponDiscount)}</strong></div>` : ''}
+            <div class="fee-row"><span>Platform Fee (Upfront)</span><strong>${p.invoice.platformFee > 0 ? '- ' + formatMoney(p.invoice.platformFee) : 'FREE'}</strong></div>
+            ${(p.invoice.deductions || []).map((d) => `<div class="fee-row"><span>${escapeHtml(d.reason)}</span><strong style="color:#b91c1c">- ${formatMoney(d.amount)}</strong></div>`).join('')}
+            <div class="fee-row total"><span>Net Paid (${escapeHtml(p.payoutMethod)})</span><span>${formatMoney(p.invoice.netPayout)}</span></div>
+            ${p.payout ? `<div class="rate-meta-line">UTR / Ref: <code>${escapeHtml(p.payout.utr)}</code> • Status: <strong>${escapeHtml(p.payout.status)}</strong></div>` : ''}
+            <div class="picker-actions-row">
+              <a href="/api/invoices/${encodeURIComponent(p.orderNo)}/print" target="_blank" class="btn btn-primary btn-sm">🖨 Print / Save PDF Invoice</a>
+              <a href="https://wa.me/?text=${waText}" target="_blank" class="btn btn-outline btn-sm">↗ Invite Neighbours (WhatsApp)</a>
+            </div>
+          </div>` : ''}
+
+        <div class="picker-actions-row">
+          ${p.canCancelFree ? `<button type="button" class="btn btn-danger btn-sm btn-cancel-pickup" data-pickup-id="${escapeHtml(p.id)}">Cancel Free</button>` : ''}
+          ${p.canReschedule ? `<button type="button" class="btn btn-outline btn-sm btn-reschedule-pickup" data-pickup-id="${escapeHtml(p.id)}">Reschedule (${2 - p.rescheduleCount} left)</button>` : ''}
+          ${p.status === 'COMPLETED' && !p.review ? `<button type="button" class="btn btn-copper btn-sm btn-review-pickup" data-pickup-id="${escapeHtml(p.id)}">★ Rate Scrap Hero</button>` : ''}
+          ${p.review ? `<span class="freshness-chip">Rated ${p.review.rating}/5 ★</span>` : ''}
+          ${!['CANCELLED_BY_USER', 'DISPUTED'].includes(p.status) ? `<button type="button" class="btn btn-outline btn-sm btn-dispute-pickup" data-pickup-id="${escapeHtml(p.id)}">Raise Dispute</button>` : ''}
+        </div>
+
+        ${p.events && p.events.length > 0 ? `
+          <details style="margin-top:14px">
+            <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--teal)">View Order Audit Timeline (${p.events.length} events)</summary>
+            <div class="timeline-list">
+              ${p.events.map((e) => `
+                <div class="timeline-item">
+                  <strong>${escapeHtml(e.toLabel)}</strong> <span class="muted">(${escapeHtml(e.actorRole)})</span>
+                  <div>${escapeHtml(e.note || '')}</div>
+                  <div class="timeline-time">${new Date(e.createdAt).toLocaleString()}</div>
+                </div>`).join('')}
+            </div>
+          </details>` : ''}
+      </div>
+    `;
+  }
+
   function renderTrackView() {
+    const listToShow = state.trackedPickups !== null ? state.trackedPickups : state.myPickups;
     return `
       <section class="section">
-        <div class="container" style="max-width:860px;">
-          <div class="section-head-center">
-            <span class="eyebrow">Real-Time Pickup Status</span>
-            <h1 class="section-title">Track Your Pickup &amp; Digital Scale Receipt</h1>
-            <p class="section-subtitle">Try sample demo codes: <strong>PKP-1001</strong>, <strong>PKP-1002</strong>, or <strong>PKP-1003</strong>.</p>
-          </div>
+        <div class="container">
+          <span class="eyebrow">Live Tracking &amp; Verification</span>
+          <h2>Track Your Scrap Pickup</h2>
+          <form id="track-form" class="filter-bar" style="max-width:680px">
+            <input type="text" id="track-code-input" placeholder="Booking code (e.g. PKP-1001, PKP-1002)" />
+            <input type="tel" id="track-phone-input" placeholder="Or mobile (+923001234567)" />
+            <button type="submit" class="btn btn-primary">Track</button>
+          </form>
+          <p class="rate-meta-line">Sample codes: <code>PKP-1001</code> (Completed + Invoice), <code>PKP-1002</code> (Assigned), <code>PKP-1003</code> (New)</p>
 
-          <div class="panel-card" style="margin-bottom:22px;">
-            <form id="track-form" class="filter-controls">
-              <input type="text" id="track-query-input" class="input" style="flex:1;" placeholder="Enter Booking Code (e.g. PKP-1001) or Mobile Number" required />
-              <button type="submit" class="btn btn-primary">Track Now</button>
-            </form>
+          <div style="margin-top:20px">
+            ${
+              listToShow && listToShow.length > 0
+                ? listToShow.map((p) => renderPickupTrackerCard(p)).join('')
+                : `<div class="empty-box">${state.trackedPickups !== null ? 'No pickups matched your search.' : 'Enter a booking code above or log in to see your pickup history.'}</div>`
+            }
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  // ===== View 6: Picker Portal ("Scrap Heroes") =====
+  async function loadPickerData() {
+    if (!state.user || !['picker', 'admin'].includes(state.user.role)) {
+      state.pickerOrders = [];
+      return;
+    }
+    const res = await api('/api/picker/orders');
+    state.pickerOrders = res.items || [];
+  }
+
+  function renderPickerView() {
+    if (!state.user || !['picker', 'admin'].includes(state.user.role)) {
+      return `
+        <section class="section">
+          <div class="container narrow-box">
+            <div class="panel-card">
+              <span class="eyebrow">Scrap Hero Field Portal</span>
+              <h2>Picker Login Required</h2>
+              <p class="muted">Log in with a verified Picker or Admin account to manage assigned doorstep pickups, verify OTP/QR, upload digital scale photos, and record live weights.</p>
+              <button type="button" class="btn btn-primary" id="picker-open-login">Log In as Picker / Admin</button>
+              <div class="auth-demo-hint" style="margin-top:14px">
+                Demo Picker: <code>picker1@puranakart.pk</code> / <code>picker123</code>
+              </div>
+            </div>
+          </div>
+        </section>
+      `;
+    }
+
+    return `
+      <section class="section">
+        <div class="container">
+          <div class="section-head-row">
+            <div>
+              <span class="eyebrow">Scrap Hero Portal • ${escapeHtml(state.user.name)}</span>
+              <h2>Assigned Pickups (${state.pickerOrders.length})</h2>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" id="picker-refresh-btn">↻ Refresh</button>
           </div>
 
           ${
-            state.trackedPickups === null
-              ? ''
-              : state.trackedPickups.length === 0
-              ? `<div class="panel-card"><p>No pickup bookings matched that Booking Code or Mobile Number.</p></div>`
-              : state.trackedPickups
+            state.pickerOrders.length === 0
+              ? '<div class="empty-box">No active pickups assigned to you right now.</div>'
+              : state.pickerOrders
                   .map(
                     (p) => `
-                  <div class="panel-card" style="margin-bottom:16px;">
-                    <div class="rate-card-top">
+                  <div class="picker-card">
+                    <div class="track-head">
                       <div>
-                        <strong style="font-size:1.1rem; color:var(--teal-dark);">${escapeHtml(p.bookingCode)}</strong>
-                        <span style="margin-left:8px; color:var(--muted); font-size:0.86rem;">${escapeHtml(p.city)} • ${escapeHtml(p.slotDate)} (${escapeHtml(p.slotWindow)})</span>
+                        <h3>${escapeHtml(p.orderNo)} — ${escapeHtml(p.sellerName)}</h3>
+                        <div class="muted">📞 ${escapeHtml(p.phone)} • ${escapeHtml(p.address)}, ${escapeHtml(p.city)} ${p.floor ? `(${escapeHtml(p.floor)})` : ''}</div>
+                        <div class="rate-meta-line">Slot: ${escapeHtml(p.slotDate)} • ${escapeHtml(p.slotWindow)} • Payout: ${escapeHtml(p.payoutMethod)}</div>
                       </div>
-                      <span class="status-pill ${p.status === 'Paid & Completed' ? 'status-completed' : ''}">${escapeHtml(p.status)}</span>
-                    </div>
-                    <p style="margin:6px 0; font-size:0.9rem;"><strong>Seller:</strong> ${escapeHtml(p.sellerName)} (${escapeHtml(p.phone)}) — ${escapeHtml(p.address)}</p>
-                    <p style="margin:6px 0 12px; font-size:0.86rem; color:var(--muted);"><strong>Crew / Hub Note:</strong> ${escapeHtml(p.crewNote)}</p>
-
-                    <div class="table-wrap">
-                      <table class="data-table">
-                        <thead>
-                          <tr>
-                            <th>Item</th>
-                            <th>Est. Qty</th>
-                            <th>Digital Scale Qty</th>
-                            <th>Rate</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          ${p.items
-                            .map(
-                              (it) => `
-                            <tr>
-                              <td>${escapeHtml(it.name)}</td>
-                              <td>${it.estQty} ${escapeHtml(it.unit)}</td>
-                              <td>${it.actualQty !== null ? `<strong>${it.actualQty} ${escapeHtml(it.unit)}</strong>` : 'Pending weighing'}</td>
-                              <td>${formatMoney(it.unitRate)}/${escapeHtml(it.unit)}</td>
-                            </tr>
-                          `
-                            )
-                            .join('')}
-                        </tbody>
-                      </table>
+                      <span class="status-badge">${escapeHtml(p.statusLabel)}</span>
                     </div>
 
-                    <div class="part-meta-box" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; margin-top:12px;">
-                      <span><strong>Estimated Total:</strong> ${formatMoney(p.estimatedTotal)}</span>
-                      <span><strong>Spare-Part Bonus:</strong> ${formatMoney(p.sparePartBonus)}</span>
-                      <span><strong>Final Paid (${escapeHtml(p.payoutMethod)}):</strong> ${p.finalPayout !== null ? formatMoney(p.finalPayout) : 'Upon doorstep weighing'}</span>
+                    <div class="picker-actions-row">
+                      ${['ASSIGNED', 'CREATED'].includes(p.status) ? `<button type="button" class="btn btn-primary btn-sm btn-pk-status" data-id="${escapeHtml(p.id)}" data-status="PICKER_ON_THE_WAY">🚚 Start Trip (On the Way)</button>` : ''}
+                      ${p.status === 'PICKER_ON_THE_WAY' ? `<button type="button" class="btn btn-primary btn-sm btn-pk-status" data-id="${escapeHtml(p.id)}" data-status="ARRIVED">📍 Mark Arrived</button>` : ''}
                     </div>
-                  </div>
-                `
+
+                    ${['ASSIGNED', 'PICKER_ON_THE_WAY', 'ARRIVED'].includes(p.status) ? `
+                      <form class="coupon-row form-pk-verify" data-id="${escapeHtml(p.id)}" style="margin-top:12px">
+                        <input type="text" name="otpOrQr" placeholder="Enter customer 4-digit OTP or QR token" required />
+                        <button type="submit" class="btn btn-copper btn-sm">Verify Doorstep OTP/QR</button>
+                      </form>` : ''}
+
+                    ${['VERIFIED', 'WEIGHING', 'ARRIVED'].includes(p.status) ? `
+                      <form class="form-pk-weigh" data-id="${escapeHtml(p.id)}" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
+                        <strong>Digital Scale Entry (Live Weighment)</strong>
+                        ${p.items.map((it) => `
+                          <div class="form-row-2" style="margin-top:8px;align-items:center">
+                            <span style="font-size:13px">${escapeHtml(it.name)} (est ${it.declaredQty} ${escapeHtml(it.unit)})</span>
+                            <div style="display:flex;gap:6px">
+                              <input type="number" step="0.1" min="0.1" name="qty_${it.itemId}" value="${it.actualQty ?? it.declaredQty}" required />
+                              ${state.blobConfigured ? `<input type="file" accept="image/*" name="photo_${it.itemId}" title="Scale photo proof" style="max-width:140px;font-size:11px" />` : ''}
+                            </div>
+                          </div>`).join('')}
+                        <div class="form-row-2" style="margin-top:10px">
+                          <label><span>Working Spare Bonus (Rs.)</span><input type="number" min="0" name="bonus" value="${p.sparePartBonus || 0}" /></label>
+                          <label><span>Moisture/Contamination Cut (Rs.)</span><input type="number" min="0" name="deduction" value="0" /></label>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-sm" style="margin-top:10px">Submit Weights for Customer Confirmation</button>
+                      </form>` : ''}
+                  </div>`
                   )
                   .join('')
           }
@@ -865,61 +937,77 @@
     `;
   }
 
+  // ===== View 7: Admin Operations Hub =====
+  async function loadAdminData() {
+    if (!state.user || state.user.role !== 'admin') return;
+    const [statsRes, pkpRes, pickersRes, rfqRes, dispRes, auditRes, cpnRes] = await Promise.all([
+      api('/api/admin/dashboard'),
+      api('/api/pickups'),
+      api('/api/admin/pickers'),
+      api('/api/factory-rfqs'),
+      api('/api/admin/disputes'),
+      api('/api/admin/audit-logs'),
+      api('/api/coupons'),
+    ]);
+    await loadRates();
+    state.adminStats = statsRes.stats;
+    state.adminPickups = pkpRes.items || [];
+    state.adminPickers = pickersRes.items || [];
+    state.adminRfqs = rfqRes.items || [];
+    state.adminDisputes = dispRes.items || [];
+    state.adminAuditLogs = auditRes.items || [];
+    state.adminCoupons = cpnRes.items || [];
+  }
+
   function renderAdminView() {
-    if (!state.adminToken) {
+    if (!state.user || state.user.role !== 'admin') {
       return `
         <section class="section">
-          <div class="container" style="max-width:480px;">
+          <div class="container narrow-box">
             <div class="panel-card">
-              <span class="eyebrow">Operations &amp; Sorting Hub</span>
-              <h1 class="section-title" style="margin-bottom:10px;">Admin Hub Login</h1>
-              <p class="section-subtitle" style="margin-bottom:16px;">
-                Demo Credentials: <code>admin@puranakart.local</code> / <code>admin123</code>
-              </p>
-              <form id="admin-login-form" class="form-stack">
-                <label>
-                  <span>Admin Email</span>
-                  <input type="email" id="admin-email" value="admin@puranakart.local" required />
-                </label>
-                <label>
-                  <span>Password</span>
-                  <input type="password" id="admin-password" value="admin123" required />
-                </label>
-                <button type="submit" class="btn btn-primary">Sign In to Operations Hub</button>
-              </form>
+              <span class="eyebrow">Operations Control Center</span>
+              <h2>Admin Login Required</h2>
+              <p class="muted">Sign in with your administrator email to manage pickups, assign Scrap Heroes, update live PKR rates, resolve disputes, and review B2B Factory RFQs.</p>
+              <button type="button" class="btn btn-primary" id="admin-open-login">Log In as Admin</button>
+              <div class="auth-demo-hint" style="margin-top:14px">
+                Demo Admin: <code>admin@puranakart.pk</code> / <code>admin123</code>
+              </div>
             </div>
           </div>
         </section>
       `;
     }
 
-    const stats = state.analytics || {};
+    const s = state.adminStats || {};
     return `
       <section class="section">
         <div class="container">
-          <div class="section-head">
+          <div class="section-head-row">
             <div>
-              <span class="eyebrow">Live Hub Control</span>
-              <h1 class="section-title">Admin &amp; Sorting Hub Dashboard</h1>
+              <span class="eyebrow">puranaKart Ops Control • Neon Postgres</span>
+              <h2>Admin Dashboard</h2>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" id="admin-logout-btn">Sign Out</button>
+            <button type="button" class="btn btn-outline btn-sm" id="admin-refresh-btn">↻ Refresh</button>
           </div>
 
           <div class="kpi-grid">
-            <div class="kpi-card"><span>Total Pickup Orders</span><strong>${stats.totalPickups || 0}</strong></div>
-            <div class="kpi-card"><span>Total Seller Payouts</span><strong>${formatMoney(stats.totalSellerPaid || 0)}</strong></div>
-            <div class="kpi-card"><span>B2B Spare-Part Stock Value</span><strong>${formatMoney(stats.totalSpareValue || 0)}</strong></div>
-            <div class="kpi-card"><span>Factory RFQs (${stats.approvedRfqs || 0} Approved)</span><strong>${stats.activeRfqs || 0}</strong></div>
+            <div class="kpi-card"><span>Today's Orders</span><strong>${s.todayOrders ?? 0}</strong></div>
+            <div class="kpi-card"><span>Completion %</span><strong>${s.completionPct ?? 0}%</strong></div>
+            <div class="kpi-card"><span>SLA &gt;2h Alerts</span><strong style="color:${(s.slaOverdue || 0) > 0 ? '#b91c1c' : 'var(--teal)'}">${s.slaOverdue ?? 0}</strong></div>
+            <div class="kpi-card"><span>Total Paid (PKR)</span><strong>${formatMoney(s.totalPaidPkr)}</strong></div>
+            <div class="kpi-card"><span>Total KG Collected</span><strong>${Number(s.totalKgCollected || 0).toFixed(1)} kg</strong></div>
+            <div class="kpi-card"><span>Open Disputes</span><strong>${s.openDisputes ?? 0}</strong></div>
+            <div class="kpi-card"><span>Pending RFQs</span><strong>${s.pendingRfqs ?? 0}</strong></div>
+            <div class="kpi-card"><span>Online Pickers</span><strong>${s.onlinePickers ?? 0}</strong></div>
           </div>
 
-          <div class="tabs-row">
-            <button type="button" class="tab-pill admin-tab-btn ${state.adminTab === 'pickups' ? 'active' : ''}" data-tab="pickups">Pickup Dispatch &amp; Weighing</button>
-            <button type="button" class="tab-pill admin-tab-btn ${state.adminTab === 'rates' ? 'active' : ''}" data-tab="rates">Manage Scrap Rates</button>
-            <button type="button" class="tab-pill admin-tab-btn ${state.adminTab === 'spares' ? 'active' : ''}" data-tab="spares">Hub Spare-Parts Inventory</button>
-            <button type="button" class="tab-pill admin-tab-btn ${state.adminTab === 'rfqs' ? 'active' : ''}" data-tab="rfqs">Factory RFQs (B2B)</button>
+          <div class="category-tabs" style="margin-top:20px">
+            ${['pickups', 'rfqs', 'rates', 'coupons', 'disputes', 'audit'].map((t) => `<button type="button" class="cat-tab ${state.adminTab === t ? 'active' : ''}" data-admin-tab="${t}">${t.toUpperCase()}</button>`).join('')}
           </div>
 
-          ${renderAdminTabContent()}
+          <div class="panel-card" style="margin-top:14px;overflow-x:auto">
+            ${renderAdminTabContent()}
+          </div>
         </div>
       </section>
     `;
@@ -928,179 +1016,115 @@
   function renderAdminTabContent() {
     if (state.adminTab === 'pickups') {
       return `
-        <div class="panel-card table-wrap">
-          <table class="data-table">
-            <thead>
+        <table class="data-table">
+          <thead><tr><th>Order</th><th>Seller</th><th>City &amp; Slot</th><th>Status</th><th>Assign Scrap Hero</th><th>Invoice / Actions</th></tr></thead>
+          <tbody>
+            ${state.adminPickups.map((p) => `
               <tr>
-                <th>Code</th>
-                <th>Seller &amp; City</th>
-                <th>Items</th>
-                <th>Status</th>
-                <th>Spare Bonus (Rs.)</th>
-                <th>Final Payout</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${state.adminPickups
-                .map(
-                  (p) => `
-                <tr>
-                  <td><strong>${escapeHtml(p.bookingCode)}</strong><br><small>${escapeHtml(p.slotDate)}</small></td>
-                  <td>${escapeHtml(p.sellerName)}<br><small>${escapeHtml(p.phone)} • ${escapeHtml(p.city)}</small></td>
-                  <td>${p.items.map((i) => `${escapeHtml(i.name)} (${i.estQty} ${escapeHtml(i.unit)})`).join('<br>')}</td>
-                  <td>
-                    <select class="admin-pkp-status" data-id="${escapeHtml(p.id)}">
-                      ${['Scheduled', 'Crew Assigned', 'Weighed & Inspected', 'Paid & Completed', 'Cancelled']
-                        .map((s) => `<option value="${s}" ${s === p.status ? 'selected' : ''}>${s}</option>`)
-                        .join('')}
-                    </select>
-                  </td>
-                  <td><input type="number" class="admin-pkp-bonus" data-id="${escapeHtml(p.id)}" value="${p.sparePartBonus || 0}" style="width:90px;" /></td>
-                  <td>${p.finalPayout !== null ? formatMoney(p.finalPayout) : `Est. ${formatMoney(p.estimatedTotal)}`}</td>
-                  <td><button type="button" class="btn btn-primary btn-sm admin-pkp-save" data-id="${escapeHtml(p.id)}">Save</button></td>
-                </tr>
-              `
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
+                <td><strong>${escapeHtml(p.orderNo)}</strong>${p.slaOverdue ? '<br/><span class="sla-badge">SLA &gt; 2h</span>' : ''}</td>
+                <td>${escapeHtml(p.sellerName)}<br/><span class="muted">${escapeHtml(p.phone)}</span></td>
+                <td>${escapeHtml(p.city)}<br/><span class="muted">${escapeHtml(p.slotDate)}</span></td>
+                <td><span class="status-badge">${escapeHtml(p.statusLabel)}</span></td>
+                <td>
+                  <select class="admin-assign-select" data-pickup-id="${escapeHtml(p.id)}">
+                    <option value="">-- Assign --</option>
+                    ${state.adminPickers.map((pk) => `<option value="${escapeHtml(pk.id)}" ${p.assignedPickerId === pk.id ? 'selected' : ''}>${escapeHtml(pk.name)} (${escapeHtml(pk.city)})</option>`).join('')}
+                  </select>
+                </td>
+                <td>
+                  ${p.invoice ? `<a href="/api/invoices/${encodeURIComponent(p.orderNo)}/print" target="_blank" class="link-teal">PDF (${formatMoney(p.invoice.netPayout)})</a>` : `<button type="button" class="btn btn-outline btn-sm btn-admin-complete" data-id="${escapeHtml(p.id)}">Mark Paid</button>`}
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    if (state.adminTab === 'rfqs') {
+      return `
+        <table class="data-table">
+          <thead><tr><th>RFQ</th><th>Company</th><th>Part Requested</th><th>Qty</th><th>Status</th></tr></thead>
+          <tbody>
+            ${state.adminRfqs.map((r) => `
+              <tr>
+                <td><strong>${escapeHtml(r.rfqCode)}</strong></td>
+                <td>${escapeHtml(r.companyName)}<br/><span class="muted">${escapeHtml(r.contactPerson)} • ${escapeHtml(r.phone)}</span></td>
+                <td>${escapeHtml(r.partTitle)}</td>
+                <td>${r.requestedQty} ${escapeHtml(r.unit)}</td>
+                <td>
+                  <select class="admin-rfq-status" data-id="${escapeHtml(r.id)}">
+                    ${['Under Review', 'Quoted', 'Approved & Dispatched', 'Rejected'].map((st) => `<option value="${st}" ${r.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+                  </select>
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`;
     }
 
     if (state.adminTab === 'rates') {
       return `
-        <div class="two-col-layout">
-          <div class="panel-card table-wrap">
-            <h3 style="margin-top:0;">Live Rate Items</h3>
-            <table class="data-table">
-              <thead><tr><th>Item</th><th>Category</th><th>Live Rate (Rs.)</th><th>Save</th></tr></thead>
-              <tbody>
-                ${state.rates
-                  .map(
-                    (r) => `
-                  <tr>
-                    <td><strong>${escapeHtml(r.name)}</strong><br><small>Unit: /${escapeHtml(r.unit)}</small></td>
-                    <td>${escapeHtml(r.category)}</td>
-                    <td><input type="number" class="admin-rate-input" data-id="${escapeHtml(r.id)}" value="${r.currentRate}" style="width:95px;" /></td>
-                    <td><button type="button" class="btn btn-copper btn-sm admin-rate-save" data-id="${escapeHtml(r.id)}">Update</button></td>
-                  </tr>
-                `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="panel-card">
-            <h3 style="margin-top:0;">Add New Scrap / Tool Item</h3>
-            <form id="admin-add-rate-form" class="form-stack">
-              <label><span>Item Name *</span><input type="text" id="new-rate-name" required placeholder="e.g. Heavy Electric Grinder" /></label>
-              <label>
-                <span>Category *</span>
-                <select id="new-rate-cat">
-                  <option>Newspapers</option>
-                  <option>Books &amp; Pages</option>
-                  <option>Boxes &amp; Packaging</option>
-                  <option>Clothes &amp; Textiles</option>
-                  <option>Tools &amp; Hardware</option>
-                  <option>Electronics &amp; E-Waste</option>
-                  <option>Home Appliances</option>
-                  <option>Metals</option>
-                  <option>Plastics</option>
-                  <option>Vehicles &amp; Heavy Scrap</option>
-                </select>
-              </label>
-              <div class="form-row-2">
-                <label><span>Unit</span><select id="new-rate-unit"><option value="kg">per kg</option><option value="unit">per unit</option></select></label>
-                <label><span>Current Rate (Rs.) *</span><input type="number" id="new-rate-price" required min="1" /></label>
-              </div>
-              <label><span>Max Spare-Part Bonus (Rs.)</span><input type="number" id="new-rate-bonus" value="0" min="0" /></label>
-              <label><span>Factory Use Output</span><input type="text" id="new-rate-output" placeholder="e.g. Motor rewinding & steel foundries" /></label>
-              <button type="submit" class="btn btn-primary">+ Publish New Rate</button>
-            </form>
-          </div>
-        </div>
-      `;
+        <table class="data-table">
+          <thead><tr><th>Item</th><th>Category</th><th>Unit</th><th>Live Rate (Rs.)</th><th>Updated</th><th>Action</th></tr></thead>
+          <tbody>
+            ${state.rates.map((r) => `
+              <tr>
+                <td><strong>${escapeHtml(r.name)}</strong></td>
+                <td>${escapeHtml(r.category)}</td>
+                <td>${escapeHtml(r.unit)}</td>
+                <td><input type="number" min="1" value="${r.currentRate}" class="admin-rate-input" data-id="${escapeHtml(r.id)}" style="width:90px" /></td>
+                <td class="muted">${escapeHtml(r.updatedAgo || 'Today')}</td>
+                <td><button type="button" class="btn btn-primary btn-sm btn-save-rate" data-id="${escapeHtml(r.id)}">Publish</button></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`;
     }
 
-    if (state.adminTab === 'spares') {
+    if (state.adminTab === 'coupons') {
       return `
-        <div class="two-col-layout">
-          <div class="panel-card table-wrap">
-            <h3 style="margin-top:0;">Hub Graded Spare Parts</h3>
-            <table class="data-table">
-              <thead><tr><th>SKU</th><th>Part / Material</th><th>Grade</th><th>Price</th><th>Stock</th></tr></thead>
-              <tbody>
-                ${state.spareParts
-                  .map(
-                    (s) => `
-                  <tr>
-                    <td><strong>${escapeHtml(s.sku)}</strong></td>
-                    <td>${escapeHtml(s.title)}<br><small>${escapeHtml(s.targetIndustry)}</small></td>
-                    <td>${escapeHtml(s.grade)}</td>
-                    <td>${formatMoney(s.pricePerUnit)}/${escapeHtml(s.unit)}</td>
-                    <td>${s.availableQty} ${escapeHtml(s.unit)}</td>
-                  </tr>
-                `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
+        <form id="admin-coupon-form" class="form-row-2" style="margin-bottom:14px">
+          <input type="text" id="ac-code" placeholder="CODE (e.g. EID200)" required />
+          <select id="ac-type"><option value="flat">Flat (Rs.)</option><option value="percent">Percent (%)</option></select>
+          <input type="number" id="ac-val" placeholder="Value" min="1" required />
+          <input type="number" id="ac-min" placeholder="Min order (Rs.)" min="0" value="500" />
+          <button type="submit" class="btn btn-primary btn-sm">Add / Update Coupon</button>
+        </form>
+        <table class="data-table">
+          <thead><tr><th>Code</th><th>Type</th><th>Value</th><th>Min Order</th><th>Used</th></tr></thead>
+          <tbody>
+            ${state.adminCoupons.map((c) => `<tr><td><strong>${escapeHtml(c.code)}</strong></td><td>${escapeHtml(c.type)}</td><td>${c.value}</td><td>${formatMoney(c.min_order)}</td><td>${c.used_count || 0}</td></tr>`).join('')}
+          </tbody>
+        </table>`;
+    }
 
-          <div class="panel-card">
-            <h3 style="margin-top:0;">Add Extracted Spare Part</h3>
-            <form id="admin-add-spare-form" class="form-stack">
-              <label><span>Part / Feedstock Title *</span><input type="text" id="new-part-title" required placeholder="e.g. Tested 1HP Drill Armatures" /></label>
-              <div class="form-row-2">
-                <label><span>Grade</span><select id="new-part-grade"><option>Grade A</option><option>Grade B</option><option>Grade C</option></select></label>
-                <label><span>Unit</span><select id="new-part-unit"><option value="unit">unit</option><option value="kg">kg</option></select></label>
-              </div>
-              <div class="form-row-2">
-                <label><span>Wholesale Price (Rs.) *</span><input type="number" id="new-part-price" required min="1" /></label>
-                <label><span>Stock Qty *</span><input type="number" id="new-part-qty" required min="1" /></label>
-              </div>
-              <label><span>Target Factory Industry</span><input type="text" id="new-part-industry" placeholder="Power tool assembly / Steel mill" /></label>
-              <button type="submit" class="btn btn-copper">+ Add to B2B Catalog</button>
-            </form>
-          </div>
-        </div>
-      `;
+    if (state.adminTab === 'disputes') {
+      return state.adminDisputes.length === 0
+        ? '<p class="muted">No disputes raised yet.</p>'
+        : `<table class="data-table">
+            <thead><tr><th>Order</th><th>Reason</th><th>Status</th><th>Resolve</th></tr></thead>
+            <tbody>
+              ${state.adminDisputes.map((d) => `
+                <tr>
+                  <td><strong>${escapeHtml(d.order_no)}</strong><br/><span class="muted">${escapeHtml(d.seller_name)}</span></td>
+                  <td>${escapeHtml(d.reason)}</td>
+                  <td><span class="status-badge">${escapeHtml(d.status)}</span></td>
+                  <td>${d.status === 'OPEN' ? `<button type="button" class="btn btn-primary btn-sm btn-resolve-dispute" data-id="${d.id}">Resolve &amp; Credit Rs. 50</button>` : escapeHtml(d.resolution)}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>`;
     }
 
     return `
-      <div class="panel-card table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr><th>RFQ Code</th><th>Factory &amp; Contact</th><th>Requested Spare / Material</th><th>Qty &amp; City</th><th>Status</th><th>Update</th></tr>
-          </thead>
-          <tbody>
-            ${state.adminRfqs
-              .map(
-                (r) => `
-              <tr>
-                <td><strong>${escapeHtml(r.rfqCode)}</strong></td>
-                <td>${escapeHtml(r.companyName)}<br><small>${escapeHtml(r.contactPerson)} (${escapeHtml(r.phone)})</small></td>
-                <td>${escapeHtml(r.partTitle)}<br><small>Target: ${formatMoney(r.targetPrice)}/${escapeHtml(r.unit)}</small></td>
-                <td>${r.requestedQty} ${escapeHtml(r.unit)}<br><small>${escapeHtml(r.deliveryCity)}</small></td>
-                <td>
-                  <select class="admin-rfq-status" data-id="${escapeHtml(r.id)}">
-                    ${['Under Review', 'Quoted', 'Approved & Dispatched', 'Rejected']
-                      .map((s) => `<option value="${s}" ${s === r.status ? 'selected' : ''}>${s}</option>`)
-                      .join('')}
-                  </select>
-                </td>
-                <td><button type="button" class="btn btn-primary btn-sm admin-rfq-save" data-id="${escapeHtml(r.id)}">Save</button></td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
+      <table class="data-table">
+        <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Entity</th></tr></thead>
+        <tbody>
+          ${state.adminAuditLogs.map((a) => `
+            <tr>
+              <td class="muted">${new Date(a.created_at).toLocaleString()}</td>
+              <td>${escapeHtml(a.actor_email || 'system')}</td>
+              <td><strong>${escapeHtml(a.action)}</strong></td>
+              <td>${escapeHtml(a.entity_type)} #${escapeHtml(a.entity_id || '')}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
   }
 
   function render() {
@@ -1109,21 +1133,28 @@
     else if (state.view === 'pickup') root.innerHTML = renderPickupView();
     else if (state.view === 'factories') root.innerHTML = renderFactoriesView();
     else if (state.view === 'track') root.innerHTML = renderTrackView();
+    else if (state.view === 'picker') root.innerHTML = renderPickerView();
     else if (state.view === 'admin') root.innerHTML = renderAdminView();
+    else root.innerHTML = renderHome();
     bindViewEvents();
   }
 
   function bindViewEvents() {
-    // Add rate to pickup bag
-    document.querySelectorAll('.add-rate-btn').forEach((btn) => {
+    root.querySelectorAll('[data-nav]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.preventDefault();
+        navigate(el.dataset.nav);
+      });
+    });
+
+    root.querySelectorAll('[data-add-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const item = state.rates.find((r) => r.id === btn.dataset.id);
+        const item = state.rates.find((r) => r.id === btn.dataset.addId);
         if (item) addToCart(item);
       });
     });
 
-    // Hero phone submit
-    const heroForm = document.getElementById('hero-pickup-form');
+    const heroForm = document.getElementById('hero-quick-form');
     if (heroForm) {
       heroForm.addEventListener('submit', (e) => {
         e.preventDefault();
@@ -1132,198 +1163,194 @@
       });
     }
 
-    // Rates filters
-    const searchInput = document.getElementById('rate-search-input');
-    if (searchInput) {
-      searchInput.addEventListener('input', async (e) => {
-        state.rateQuery = e.target.value;
-        await loadRates();
-        render();
-        const el = document.getElementById('rate-search-input');
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
-      });
-    }
-
-    const citySelect = document.getElementById('rate-city-select');
-    if (citySelect) {
-      citySelect.addEventListener('change', async (e) => {
-        state.city = e.target.value;
+    const ratesCity = document.getElementById('rates-city-select');
+    if (ratesCity) {
+      ratesCity.addEventListener('change', async () => {
+        state.city = ratesCity.value;
         await loadRates();
         render();
       });
     }
-
-    document.querySelectorAll('.rate-cat-tab').forEach((tab) => {
-      tab.addEventListener('click', async () => {
-        state.selectedCategory = tab.dataset.cat;
+    const ratesSearch = document.getElementById('rates-search-input');
+    if (ratesSearch) {
+      ratesSearch.addEventListener('change', async () => {
+        state.rateQuery = ratesSearch.value.trim();
+        await loadRates();
+        render();
+      });
+    }
+    root.querySelectorAll('[data-cat]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        state.selectedCategory = btn.dataset.cat;
         await loadRates();
         render();
       });
     });
 
-    const otpBtn = document.getElementById('otp-quick-btn');
-    if (otpBtn) {
-      otpBtn.addEventListener('click', async () => {
-        const phone = prompt('Enter your mobile number for instant OTP login (demo):', state.quickPhone || '+923001234567');
-        if (!phone) return;
-        try {
-          const res = await api('/api/auth/otp/request', {
-            method: 'POST',
-            body: JSON.stringify({ phone }),
-          });
-          const entered = prompt(`Demo OTP sent! Enter code (${res.demoOtp}):`, res.demoOtp);
-          if (!entered) return;
-          await api('/api/auth/otp/verify', {
-            method: 'POST',
-            body: JSON.stringify({ phone, code: entered }),
-          });
-          state.quickPhone = phone;
-          showToast('Mobile verified! Neighborhood & spare-part bonus rates unlocked.');
-        } catch (err) {
-          showToast(err.message);
-        }
+    // Pickup view bindings
+    root.querySelectorAll('.cart-qty-input').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.dataset.cartIdx);
+        state.cart[idx].estQty = Math.max(0.5, Number(inp.value) || 1);
+        state.appliedCoupon = null;
+        render();
       });
-    }
-
-    // Pickup view events
-    const quickAddBtn = document.getElementById('quick-add-rate-btn');
-    if (quickAddBtn) {
-      quickAddBtn.addEventListener('click', () => {
-        const id = document.getElementById('quick-add-rate-select').value;
-        const item = state.rates.find((r) => r.id === id);
+    });
+    root.querySelectorAll('[data-remove-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.cart.splice(Number(btn.dataset.removeIdx), 1);
+        state.appliedCoupon = null;
+        updateCartBadge();
+        render();
+      });
+    });
+    const quickAdd = document.getElementById('quick-add-select');
+    if (quickAdd) {
+      quickAdd.addEventListener('change', () => {
+        const item = state.rates.find((r) => r.id === quickAdd.value);
         if (item) {
           addToCart(item);
           render();
         }
       });
     }
-
-    document.querySelectorAll('.cart-qty-input').forEach((inp) => {
-      inp.addEventListener('change', (e) => {
-        const idx = Number(inp.dataset.idx);
-        const val = Math.max(0.5, Number(e.target.value) || 1);
-        if (state.cart[idx]) {
-          state.cart[idx].estQty = val;
-          render();
-        }
-      });
-    });
-
-    document.querySelectorAll('.cart-remove-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.idx);
-        state.cart.splice(idx, 1);
-        updateCartBadge();
-        render();
-      });
-    });
-
-    const bookingForm = document.getElementById('pickup-booking-form');
-    if (bookingForm) {
-      bookingForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        if (state.cart.length === 0) {
-          showToast('Please add at least one item to your pickup bag first.');
-          return;
-        }
+    const applyCouponBtn = document.getElementById('apply-coupon-btn');
+    if (applyCouponBtn) {
+      applyCouponBtn.addEventListener('click', async () => {
+        const code = document.getElementById('coupon-code-input').value.trim();
+        const { gross } = getCartTotals();
         try {
-          const payload = {
-            sellerName: document.getElementById('pkp-name').value.trim(),
-            phone: document.getElementById('pkp-phone').value.trim(),
-            city: document.getElementById('pkp-city').value,
-            payoutMethod: document.getElementById('pkp-payout').value,
-            address: document.getElementById('pkp-address').value.trim(),
-            slotDate: document.getElementById('pkp-date').value,
-            slotWindow: document.getElementById('pkp-slot').value,
-            workingSparesIncluded: document.getElementById('pkp-spares-flag').checked,
-            notes: document.getElementById('pkp-notes').value.trim(),
-            items: state.cart.map((c) => ({ rateId: c.rateId, estQty: c.estQty })),
-          };
-          const res = await api('/api/pickups', {
-            method: 'POST',
-            body: JSON.stringify(payload),
-          });
-          state.lastBooking = res.pickup;
-          state.cart = [];
-          updateCartBadge();
-          showToast(`Pickup ${res.pickup.bookingCode} scheduled!`);
+          const res = await api('/api/coupons/validate', { method: 'POST', body: { code, grossAmount: gross } });
+          state.appliedCoupon = res.coupon;
+          showToast(`Coupon ${res.coupon.code} applied (+${formatMoney(res.coupon.bonusAmount)})!`);
+          render();
+        } catch (err) {
+          state.appliedCoupon = null;
+          showToast(err.message);
+        }
+      });
+    }
+    const pkpPhoto = document.getElementById('pkp-photo-file');
+    if (pkpPhoto) {
+      pkpPhoto.addEventListener('change', async () => {
+        const file = pkpPhoto.files[0];
+        if (!file) return;
+        try {
+          showToast('Uploading photo to Vercel Blob...');
+          state.bookingPhotoUrl = await uploadPhotoFile(file, 'item-photos');
+          showToast('Photo uploaded!');
           render();
         } catch (err) {
           showToast(err.message);
         }
       });
     }
-
-    document.querySelectorAll('.track-this-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const res = await api(`/api/pickups?code=${encodeURIComponent(btn.dataset.code)}`);
-        state.trackedPickups = res.items;
-        navigate('track');
-      });
-    });
-
-    // Factories view events
-    const spareSearch = document.getElementById('spare-search-input');
-    if (spareSearch) {
-      spareSearch.addEventListener('input', async (e) => {
-        state.spareQuery = e.target.value;
-        await loadSpareParts();
-        render();
-        const el = document.getElementById('spare-search-input');
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
+    const pickupForm = document.getElementById('pickup-form');
+    if (pickupForm) {
+      pickupForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (state.cart.length === 0) {
+          showToast('Please add at least one scrap item to your basket first.');
+          return;
+        }
+        try {
+          const res = await api('/api/pickups', {
+            method: 'POST',
+            body: {
+              sellerName: document.getElementById('pkp-name').value.trim(),
+              phone: document.getElementById('pkp-phone').value.trim(),
+              city: document.getElementById('pkp-city').value,
+              pickupType: document.getElementById('pkp-type').value,
+              address: document.getElementById('pkp-address').value.trim(),
+              landmark: document.getElementById('pkp-landmark').value.trim(),
+              floor: document.getElementById('pkp-floor').value.trim(),
+              slotDate: document.getElementById('pkp-date').value,
+              slotWindow: document.getElementById('pkp-slot').value,
+              payoutMethod: document.getElementById('pkp-payout').value,
+              payoutAccount: document.getElementById('pkp-account').value.trim(),
+              giftChoice: document.getElementById('pkp-gift').value,
+              workingSparesIncluded: document.getElementById('pkp-spares').checked,
+              couponCode: state.appliedCoupon ? state.appliedCoupon.code : null,
+              notes: document.getElementById('pkp-notes').value.trim(),
+              itemPhotoUrl: state.bookingPhotoUrl || null,
+              items: state.cart.map((c) => ({ rateId: c.rateId, estQty: c.estQty })),
+            },
+          });
+          state.lastBooking = res.pickup;
+          state.cart = [];
+          state.appliedCoupon = null;
+          state.bookingPhotoUrl = '';
+          updateCartBadge();
+          showToast(`Pickup ${res.pickup.orderNo} confirmed!`);
+          render();
+        } catch (err) {
+          showToast(err.message);
         }
       });
     }
-
-    const gradeSelect = document.getElementById('spare-grade-select');
-    if (gradeSelect) {
-      gradeSelect.addEventListener('change', async (e) => {
-        state.selectedGrade = e.target.value;
-        await loadSpareParts();
+    const viewCreatedBtn = document.getElementById('view-created-track-btn');
+    if (viewCreatedBtn && state.lastBooking) {
+      viewCreatedBtn.addEventListener('click', () => {
+        state.trackedQuery = `code=${encodeURIComponent(state.lastBooking.orderNo)}`;
+        state.trackedPickups = [state.lastBooking];
+        state.lastBooking = null;
+        navigate('track');
+      });
+    }
+    const bookAnotherBtn = document.getElementById('book-another-btn');
+    if (bookAnotherBtn) {
+      bookAnotherBtn.addEventListener('click', () => {
+        state.lastBooking = null;
         render();
       });
     }
 
-    document.querySelectorAll('.spare-cat-tab').forEach((tab) => {
-      tab.addEventListener('click', async () => {
-        state.selectedSpareCat = tab.dataset.cat;
+    // Factories bindings
+    const spGrade = document.getElementById('spare-grade-select');
+    if (spGrade) {
+      spGrade.addEventListener('change', async () => {
+        state.selectedGrade = spGrade.value;
         await loadSpareParts();
         render();
       });
-    });
-
-    document.querySelectorAll('.open-rfq-btn').forEach((btn) => {
+    }
+    const spSearch = document.getElementById('spare-search-input');
+    if (spSearch) {
+      spSearch.addEventListener('change', async () => {
+        state.spareQuery = spSearch.value.trim();
+        await loadSpareParts();
+        render();
+      });
+    }
+    root.querySelectorAll('.btn-open-rfq').forEach((btn) => {
       btn.addEventListener('click', () => {
         const part = state.spareParts.find((p) => p.id === btn.dataset.partId);
         if (!part) return;
         document.getElementById('rfq-part-id').value = part.id;
+        document.getElementById('rfq-part-banner').innerHTML = `<strong>${escapeHtml(part.title)}</strong> (${escapeHtml(part.grade)} • ${formatMoney(part.pricePerUnit)}/${escapeHtml(part.unit)})`;
         document.getElementById('rfq-qty').value = part.minOrderQty;
-        document.getElementById('rfq-qty').min = part.minOrderQty;
         document.getElementById('rfq-target-price').value = part.pricePerUnit;
-        document.getElementById('rfq-part-banner').innerHTML = `
-          <strong>${escapeHtml(part.sku)}</strong> — ${escapeHtml(part.title)}<br>
-          <span>Wholesale Rate: <strong>${formatMoney(part.pricePerUnit)}/${escapeHtml(part.unit)}</strong> • Min Order: ${part.minOrderQty} ${escapeHtml(part.unit)}</span>
-        `;
         document.getElementById('rfq-modal').classList.remove('hidden');
       });
     });
 
-    // Track view events
+    // Track bindings
     const trackForm = document.getElementById('track-form');
     if (trackForm) {
       trackForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const q = document.getElementById('track-query-input').value.trim();
-        const isCode = /^pkp-/i.test(q);
-        const param = isCode ? `code=${encodeURIComponent(q)}` : `phone=${encodeURIComponent(q)}`;
+        const code = document.getElementById('track-code-input').value.trim();
+        const phone = document.getElementById('track-phone-input').value.trim();
+        if (!code && !phone) {
+          showToast('Enter a booking code or phone number.');
+          return;
+        }
+        const qs = code ? `code=${encodeURIComponent(code)}` : `phone=${encodeURIComponent(phone)}`;
         try {
-          const res = await api(`/api/pickups?${param}`);
+          state.trackedQuery = qs;
+          const res = await api(`/api/pickups?${qs}`);
           state.trackedPickups = res.items;
+          startTrackPolling();
           render();
         } catch (err) {
           showToast(err.message);
@@ -1331,220 +1358,404 @@
       });
     }
 
-    // Admin view events
-    const adminLoginForm = document.getElementById('admin-login-form');
-    if (adminLoginForm) {
-      adminLoginForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        try {
-          const res = await api('/api/auth/admin-login', {
-            method: 'POST',
-            body: JSON.stringify({
-              email: document.getElementById('admin-email').value.trim(),
-              password: document.getElementById('admin-password').value,
-            }),
-          });
-          state.adminToken = res.token;
-          localStorage.setItem('puranakart_admin_token', res.token);
-          await Promise.all([loadAdminOperations(), loadAnalytics()]);
-          showToast('Signed in to puranaKart Operations Hub.');
-          render();
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    }
-
-    const logoutBtn = document.getElementById('admin-logout-btn');
-    if (logoutBtn) {
-      logoutBtn.addEventListener('click', () => {
-        state.adminToken = '';
-        localStorage.removeItem('puranakart_admin_token');
-        render();
-      });
-    }
-
-    document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.adminTab = btn.dataset.tab;
-        render();
-      });
-    });
-
-    document.querySelectorAll('.admin-pkp-save').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = btn.dataset.id;
-        const status = document.querySelector(`.admin-pkp-status[data-id="${id}"]`).value;
-        const sparePartBonus = Number(document.querySelector(`.admin-pkp-bonus[data-id="${id}"]`).value || 0);
-        try {
-          await api(`/api/pickups/${encodeURIComponent(id)}`, {
-            method: 'PATCH',
-            admin: true,
-            body: JSON.stringify({ status, sparePartBonus }),
-          });
-          await Promise.all([loadAdminOperations(), loadAnalytics()]);
-          showToast('Pickup updated & payout calculated.');
-          render();
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    });
-
-    document.querySelectorAll('.admin-rate-save').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = btn.dataset.id;
-        const currentRate = Number(document.querySelector(`.admin-rate-input[data-id="${id}"]`).value);
-        try {
-          await api(`/api/rates/${encodeURIComponent(id)}`, {
-            method: 'PUT',
-            admin: true,
-            body: JSON.stringify({ currentRate }),
-          });
-          await loadRates();
-          showToast('Live scrap rate updated.');
-          render();
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    });
-
-    const addRateForm = document.getElementById('admin-add-rate-form');
-    if (addRateForm) {
-      addRateForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        try {
-          await api('/api/rates', {
-            method: 'POST',
-            admin: true,
-            body: JSON.stringify({
-              name: document.getElementById('new-rate-name').value.trim(),
-              category: document.getElementById('new-rate-cat').value,
-              unit: document.getElementById('new-rate-unit').value,
-              currentRate: Number(document.getElementById('new-rate-price').value),
-              spareBonusMax: Number(document.getElementById('new-rate-bonus').value || 0),
-              factoryOutput: document.getElementById('new-rate-output').value.trim(),
-            }),
-          });
-          await loadRates();
-          showToast('New item published to live rate card.');
-          render();
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    }
-
-    const addSpareForm = document.getElementById('admin-add-spare-form');
-    if (addSpareForm) {
-      addSpareForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        try {
-          await api('/api/spare-parts', {
-            method: 'POST',
-            admin: true,
-            body: JSON.stringify({
-              title: document.getElementById('new-part-title').value.trim(),
-              grade: document.getElementById('new-part-grade').value,
-              unit: document.getElementById('new-part-unit').value,
-              pricePerUnit: Number(document.getElementById('new-part-price').value),
-              availableQty: Number(document.getElementById('new-part-qty').value),
-              targetIndustry: document.getElementById('new-part-industry').value.trim(),
-            }),
-          });
-          await Promise.all([loadSpareParts(), loadAnalytics()]);
-          showToast('New spare part added to Factory B2B Portal.');
-          render();
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    }
-
-    document.querySelectorAll('.admin-rfq-save').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const id = btn.dataset.id;
-        const status = document.querySelector(`.admin-rfq-status[data-id="${id}"]`).value;
-        try {
-          await api(`/api/factory-rfqs/${encodeURIComponent(id)}`, {
-            method: 'PATCH',
-            admin: true,
-            body: JSON.stringify({ status }),
-          });
-          await Promise.all([loadAdminOperations(), loadSpareParts(), loadAnalytics()]);
-          showToast('Factory RFQ status updated.');
-          render();
-        } catch (err) {
-          showToast(err.message);
-        }
-      });
-    });
-
-    // Global nav links inside rendered content
-    root.querySelectorAll('[data-nav]').forEach((link) => {
-      link.addEventListener('click', (e) => {
-        e.preventDefault();
-        navigate(link.dataset.nav);
-      });
-    });
-  }
-
-  function initShell() {
-    document.querySelectorAll('[data-nav]').forEach((link) => {
-      link.addEventListener('click', (e) => {
-        e.preventDefault();
-        navigate(link.dataset.nav);
-      });
-    });
-
-    document.getElementById('header-cart-btn').addEventListener('click', () => navigate('pickup'));
-    document.getElementById('mobile-menu-btn').addEventListener('click', () => {
-      document.getElementById('main-nav').classList.toggle('open');
-    });
-
-    document.getElementById('float-share-btn').addEventListener('click', () => {
-      showToast('Link ready! Share puranaKart with sellers and factory buyers.');
-    });
-
-    const closeModal = () => document.getElementById('rfq-modal').classList.add('hidden');
-    document.getElementById('rfq-modal-close').addEventListener('click', closeModal);
-    document.getElementById('rfq-cancel-btn').addEventListener('click', closeModal);
-
-    document.getElementById('rfq-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try {
-        const res = await api('/api/factory-rfqs', {
-          method: 'POST',
-          body: JSON.stringify({
-            partId: document.getElementById('rfq-part-id').value,
-            companyName: document.getElementById('rfq-company').value.trim(),
-            contactPerson: document.getElementById('rfq-contact').value.trim(),
-            phone: document.getElementById('rfq-phone').value.trim(),
-            email: document.getElementById('rfq-email').value.trim(),
-            industryType: document.getElementById('rfq-industry').value.trim(),
-            deliveryCity: document.getElementById('rfq-city').value,
-            requestedQty: Number(document.getElementById('rfq-qty').value),
-            targetPrice: Number(document.getElementById('rfq-target-price').value),
-            notes: document.getElementById('rfq-notes').value.trim(),
-          }),
-        });
-        closeModal();
-        document.getElementById('rfq-form').reset();
-        showToast(`Factory RFQ ${res.rfq.rfqCode} submitted! Our B2B desk will contact you.`);
-      } catch (err) {
-        showToast(err.message);
+    const refreshTracked = async (updated) => {
+      if (state.trackedPickups) {
+        state.trackedPickups = state.trackedPickups.map((p) => (p.id === updated.id ? updated : p));
       }
+      if (state.myPickups) {
+        state.myPickups = state.myPickups.map((p) => (p.id === updated.id ? updated : p));
+      }
+      if (state.token) {
+        try {
+          const me = await api('/api/auth/me');
+          state.user = me.user;
+          updateAuthHeader();
+        } catch {}
+      }
+      render();
+    };
+
+    root.querySelectorAll('.btn-confirm-weight').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          const res = await api(`/api/pickups/${btn.dataset.pickupId}/confirm-weight`, { method: 'POST', body: {} });
+          showToast('Weights confirmed & instant payout issued!');
+          await refreshTracked(res.pickup);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
 
-    window.addEventListener('hashchange', () => {
-      const target = (window.location.hash || '#home').replace('#', '');
-      if (target !== state.view) navigate(target);
+    root.querySelectorAll('.btn-cancel-pickup').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const reason = prompt('Reason for cancellation (optional):', 'Plans changed');
+        if (reason === null) return;
+        try {
+          const res = await api(`/api/pickups/${btn.dataset.pickupId}/cancel`, { method: 'POST', body: { reason } });
+          showToast('Pickup cancelled free of charge.');
+          await refreshTracked(res.pickup);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
     });
 
-    const initial = (window.location.hash || '#home').replace('#', '');
-    navigate(initial || 'home');
+    root.querySelectorAll('.btn-reschedule-pickup').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const newDate = prompt('Enter new date (YYYY-MM-DD):', new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10));
+        if (!newDate) return;
+        try {
+          const res = await api(`/api/pickups/${btn.dataset.pickupId}/reschedule`, { method: 'POST', body: { slotDate: newDate } });
+          showToast(`Rescheduled to ${newDate}.`);
+          await refreshTracked(res.pickup);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.btn-review-pickup').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rating = Number(prompt('Rate your Scrap Hero (1-5 stars):', '5'));
+        if (!rating) return;
+        const comment = prompt('Short feedback (optional):', 'Accurate digital weighing & polite crew!') || '';
+        try {
+          const res = await api(`/api/pickups/${btn.dataset.pickupId}/review`, { method: 'POST', body: { rating, comment } });
+          showToast('Thank you for your review!');
+          await refreshTracked(res.pickup);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.btn-dispute-pickup').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const reason = prompt('Describe the issue with weight/rate/pickup:');
+        if (!reason) return;
+        try {
+          const res = await api(`/api/pickups/${btn.dataset.pickupId}/dispute`, { method: 'POST', body: { reason } });
+          showToast('Dispute logged — support team will review shortly.');
+          await refreshTracked(res.pickup);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    // Picker bindings
+    const pkLogin = document.getElementById('picker-open-login');
+    if (pkLogin) pkLogin.addEventListener('click', () => openAuthModal('login'));
+    const pkRefresh = document.getElementById('picker-refresh-btn');
+    if (pkRefresh) pkRefresh.addEventListener('click', async () => { await loadPickerData(); render(); });
+
+    root.querySelectorAll('.btn-pk-status').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/picker/orders/${btn.dataset.id}/status`, { method: 'POST', body: { status: btn.dataset.status } });
+          showToast(`Updated to ${btn.dataset.status}`);
+          await loadPickerData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.form-pk-verify').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const val = form.querySelector('[name="otpOrQr"]').value.trim();
+        const payload = val.toUpperCase().startsWith('PKQ-') ? { qrToken: val } : { otpCode: val };
+        try {
+          await api(`/api/picker/orders/${form.dataset.id}/verify`, { method: 'POST', body: payload });
+          showToast('Doorstep OTP/QR verified! You may now weigh items.');
+          await loadPickerData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.form-pk-weigh').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const order = state.pickerOrders.find((p) => p.id === form.dataset.id);
+        if (!order) return;
+        const weights = [];
+        try {
+          for (const it of order.items) {
+            const qty = Number(form.querySelector(`[name="qty_${it.itemId}"]`).value);
+            let scalePhotoUrl = null;
+            const fileInp = form.querySelector(`[name="photo_${it.itemId}"]`);
+            if (fileInp && fileInp.files && fileInp.files[0]) {
+              showToast(`Uploading scale photo for ${it.name}...`);
+              scalePhotoUrl = await uploadPhotoFile(fileInp.files[0], 'scale-photos');
+            }
+            weights.push({ itemId: it.itemId, actualQty: qty, scalePhotoUrl });
+          }
+          const bonus = Number(form.querySelector('[name="bonus"]').value || 0);
+          const dedAmt = Number(form.querySelector('[name="deduction"]').value || 0);
+          const deductions = dedAmt > 0 ? [{ reason: 'Moisture / contamination deduction', amount: dedAmt }] : [];
+          await api(`/api/picker/orders/${order.id}/weigh`, {
+            method: 'POST',
+            body: { weights, sparePartBonus: bonus, deductions },
+          });
+          showToast('Digital weights submitted! Waiting for customer confirmation.');
+          await loadPickerData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    // Admin bindings
+    const admLogin = document.getElementById('admin-open-login');
+    if (admLogin) admLogin.addEventListener('click', () => openAuthModal('login'));
+    const admRefresh = document.getElementById('admin-refresh-btn');
+    if (admRefresh) admRefresh.addEventListener('click', async () => { await loadAdminData(); render(); });
+
+    root.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.adminTab = btn.dataset.adminTab;
+        render();
+      });
+    });
+
+    root.querySelectorAll('.admin-assign-select').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        if (!sel.value) return;
+        try {
+          await api(`/api/admin/pickups/${sel.dataset.pickupId}/assign`, { method: 'POST', body: { pickerId: sel.value } });
+          showToast('Scrap Hero assigned!');
+          await loadAdminData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.btn-admin-complete').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/pickups/${btn.dataset.id}`, { method: 'PATCH', body: { status: 'COMPLETED' } });
+          showToast('Pickup completed & full-split invoice generated!');
+          await loadAdminData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.admin-rfq-status').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        try {
+          await api(`/api/factory-rfqs/${sel.dataset.id}`, { method: 'PATCH', body: { status: sel.value } });
+          showToast(`RFQ updated to ${sel.value}`);
+          await loadAdminData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    root.querySelectorAll('.btn-save-rate').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const inp = root.querySelector(`.admin-rate-input[data-id="${btn.dataset.id}"]`);
+        try {
+          await api(`/api/rates/${btn.dataset.id}`, { method: 'PATCH', body: { currentRate: Number(inp.value) } });
+          showToast('New live PKR rate published!');
+          await loadAdminData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    const acForm = document.getElementById('admin-coupon-form');
+    if (acForm) {
+      acForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await api('/api/admin/coupons', {
+            method: 'POST',
+            body: {
+              code: document.getElementById('ac-code').value.trim(),
+              type: document.getElementById('ac-type').value,
+              value: Number(document.getElementById('ac-val').value),
+              minOrder: Number(document.getElementById('ac-min').value || 0),
+            },
+          });
+          showToast('Coupon saved!');
+          await loadAdminData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    }
+
+    root.querySelectorAll('.btn-resolve-dispute').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/disputes/${btn.dataset.id}/resolve`, {
+            method: 'POST',
+            body: { resolution: 'Reviewed and credited goodwill adjustment.', walletCredit: 50 },
+          });
+          showToast('Dispute resolved & Rs. 50 credited!');
+          await loadAdminData();
+          render();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
   }
 
-  initShell();
+  // ===== Global Listeners =====
+  document.getElementById('header-cart-btn').addEventListener('click', () => navigate('pickup'));
+  document.getElementById('mobile-menu-btn').addEventListener('click', () => {
+    document.getElementById('main-nav').classList.toggle('open');
+  });
+  document.getElementById('float-share-btn').addEventListener('click', () => {
+    const txt = encodeURIComponent('Check out puranaKart — fair PKR scrap rates, digital weighing & instant JazzCash/Easypaisa payouts!');
+    window.open(`https://wa.me/?text=${txt}`, '_blank');
+  });
+
+  document.querySelectorAll('.site-header [data-nav], .site-footer [data-nav], .floating-dock [data-nav]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.preventDefault();
+      navigate(el.dataset.nav);
+    });
+  });
+
+  // Auth modal listeners
+  document.getElementById('header-auth-btn').addEventListener('click', () => {
+    if (state.user) {
+      if (confirm(`Logged in as ${state.user.email} (${state.user.role}). Do you want to log out?`)) {
+        saveAuth('', null);
+        showToast('Logged out successfully.');
+        render();
+      }
+    } else {
+      openAuthModal('login');
+    }
+  });
+  document.getElementById('auth-modal-close').addEventListener('click', closeAuthModal);
+  document.querySelectorAll('.auth-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchAuthTab(btn.dataset.authTab));
+  });
+  document.getElementById('verify-back-btn').addEventListener('click', () => switchAuthTab('signup'));
+
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: {
+          email: document.getElementById('login-email').value.trim(),
+          password: document.getElementById('login-password').value,
+        },
+        noAuth: true,
+      });
+      saveAuth(res.token, res.user);
+      closeAuthModal();
+      showToast(`Welcome back, ${res.user.name}!`);
+      if (res.user.role === 'picker') navigate('picker');
+      else if (res.user.role === 'admin') navigate('admin');
+      else render();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById('signup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('signup-email').value.trim();
+    try {
+      const res = await api('/api/auth/signup/request-code', {
+        method: 'POST',
+        body: {
+          name: document.getElementById('signup-name').value.trim(),
+          email,
+          phone: document.getElementById('signup-phone').value.trim(),
+          city: document.getElementById('signup-city').value,
+          password: document.getElementById('signup-password').value,
+        },
+        noAuth: true,
+      });
+      state.pendingSignupEmail = email;
+      const banner = document.getElementById('verify-email-banner');
+      banner.innerHTML = res.demoVerificationCode
+        ? `<strong>Verification Code Sent (Demo Mode):</strong><br/>No email provider key is set yet, so use code: <strong style="font-size:16px;font-family:monospace">${escapeHtml(res.demoVerificationCode)}</strong><br/><span style="font-size:11px">Add <code>RESEND_API_KEY</code> in Vercel for live inbox delivery.</span>`
+        : `We sent a 6-digit verification code to <strong>${escapeHtml(email)}</strong>. Please check your inbox (expires in 10 minutes).`;
+      switchAuthTab('verify');
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById('verify-email-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/auth/signup/verify', {
+        method: 'POST',
+        body: {
+          email: state.pendingSignupEmail,
+          code: document.getElementById('verify-code-input').value.trim(),
+        },
+        noAuth: true,
+      });
+      saveAuth(res.token, res.user);
+      closeAuthModal();
+      showToast('Email verified! Account created successfully.');
+      render();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // RFQ modal listeners
+  document.getElementById('rfq-modal-close').addEventListener('click', () => document.getElementById('rfq-modal').classList.add('hidden'));
+  document.getElementById('rfq-cancel-btn').addEventListener('click', () => document.getElementById('rfq-modal').classList.add('hidden'));
+  document.getElementById('rfq-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/factory-rfqs', {
+        method: 'POST',
+        body: {
+          partId: document.getElementById('rfq-part-id').value,
+          companyName: document.getElementById('rfq-company').value.trim(),
+          contactPerson: document.getElementById('rfq-contact').value.trim(),
+          phone: document.getElementById('rfq-phone').value.trim(),
+          email: document.getElementById('rfq-email').value.trim(),
+          industryType: document.getElementById('rfq-industry').value.trim(),
+          deliveryCity: document.getElementById('rfq-city').value,
+          requestedQty: Number(document.getElementById('rfq-qty').value),
+          targetPrice: Number(document.getElementById('rfq-target-price').value),
+          notes: document.getElementById('rfq-notes').value.trim(),
+        },
+      });
+      document.getElementById('rfq-modal').classList.add('hidden');
+      showToast(`Factory RFQ ${res.rfq.rfqCode} submitted successfully!`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Boot app
+  (async function init() {
+    updateCartBadge();
+    await loadHealthAndSession();
+    const initialView = (window.location.hash || '#home').slice(1);
+    const valid = ['home', 'rates', 'pickup', 'factories', 'track', 'picker', 'admin'];
+    await navigate(valid.includes(initialView) ? initialView : 'home');
+  })();
 })();

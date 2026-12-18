@@ -1,4 +1,4 @@
-const MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+const MAX_BODY_BYTES = 6 * 1024 * 1024; // 6 MB (allows compressed base64 scale photos)
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -9,6 +9,7 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.ico': 'image/x-icon',
 };
 
@@ -21,6 +22,14 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
+function sendHtml(res, statusCode, html) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(html);
+}
+
 function sendError(res, statusCode, message, details = null) {
   const payload = { ok: false, error: message };
   if (details) payload.details = details;
@@ -28,7 +37,6 @@ function sendError(res, statusCode, message, details = null) {
 }
 
 function parseJsonBody(req) {
-  // Handle serverless runtimes (like Vercel) that may pre-parse req.body
   if (req.body !== undefined) {
     if (Buffer.isBuffer(req.body)) {
       const str = req.body.toString('utf8').trim();
@@ -87,6 +95,7 @@ function parseJsonBody(req) {
 module.exports = {
   MIME_TYPES,
   sendJson,
+  sendHtml,
   sendError,
   parseJsonBody,
 };

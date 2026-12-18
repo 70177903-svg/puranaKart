@@ -1,12 +1,16 @@
 {
   "name": "puranakart-scrap-spares-platform",
-  "version": "1.0.0",
-  "description": "Full-stack Node.js scrap, recycling & factory spare-parts circular commerce platform",
+  "version": "2.0.0",
+  "description": "Full-stack Node.js + Neon Postgres + Vercel Blob scrap, recycling & factory spare-parts circular commerce platform for Pakistan",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "migrate": "node src/db/migrate.js",
     "test": "node --test tests/api.test.js"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "keywords": [
     "scrap",
@@ -14,7 +18,10 @@
     "spare-parts",
     "b2b",
     "circular-economy",
-    "nodejs"
+    "nodejs",
+    "neon",
+    "vercel",
+    "pakistan"
   ],
   "license": "MIT"
 }

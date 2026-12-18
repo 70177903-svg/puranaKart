@@ -2,21 +2,17 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const config = require('./src/config');
-const { JsonStore } = require('./src/db/store');
 const { createApiHandler } = require('./src/routes/api');
 const { MIME_TYPES, sendError } = require('./src/utils/http');
 
 function createRequestHandler(options = {}) {
-  const dataFile = options.dataFile || config.DATA_FILE;
   const publicDir = options.publicDir || config.PUBLIC_DIR;
-  const store = new JsonStore(dataFile);
-  const handleApi = createApiHandler(store);
+  const handleApi = createApiHandler();
 
   async function requestHandler(req, res) {
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = parsedUrl.pathname;
 
-    // Security headers
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
 
@@ -24,7 +20,6 @@ function createRequestHandler(options = {}) {
       return handleApi(req, res, parsedUrl);
     }
 
-    // Serve static files from public/
     const safeRelPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
     const resolved = path.resolve(publicDir, safeRelPath);
     if (!resolved.startsWith(path.resolve(publicDir))) {
@@ -49,20 +44,20 @@ function createRequestHandler(options = {}) {
     res.end(content);
   }
 
-  return { requestHandler, store };
+  return { requestHandler };
 }
 
 function createServer(options = {}) {
-  const { requestHandler, store } = createRequestHandler(options);
+  const { requestHandler } = createRequestHandler(options);
   const server = http.createServer(requestHandler);
-  return { server, store };
+  return { server };
 }
 
 if (require.main === module) {
   const { server } = createServer();
   server.listen(config.PORT, config.HOST, () => {
-    console.log(`puranaKart full-stack server running at http://${config.HOST}:${config.PORT}`);
-    console.log(`Admin demo login -> ${config.ADMIN_EMAIL} / ${config.ADMIN_PASSWORD}`);
+    console.log(`puranaKart Neon + Vercel server running at http://${config.HOST}:${config.PORT}`);
+    console.log(`Demo accounts: admin@puranakart.pk / admin123 | picker1@puranakart.pk / picker123 | demo@puranakart.pk / demo123`);
   });
 }
 

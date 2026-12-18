@@ -1,14 +1,18 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const { createServer } = require('../server');
+const { getDb } = require('../src/db/neon');
+const {
+  calculatePlatformFee,
+  calculateCouponBonus,
+  applyRateLockMax,
+  computeInvoiceSplit,
+} = require('../src/services/pricing');
+const { canTransition, getStepIndex } = require('../src/services/stateMachine');
+const { hashPassword, verifyPassword, signToken, verifyToken } = require('../src/utils/auth');
 
 async function startTestServer() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'revalora-test-'));
-  const dataFile = path.join(tmpDir, 'db.json');
-  const { server } = createServer({ dataFile });
+  const { server } = createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -16,87 +20,260 @@ async function startTestServer() {
     baseUrl,
     cleanup: async () => {
       await new Promise((resolve) => server.close(resolve));
-      fs.rmSync(tmpDir, { recursive: true, force: true });
     },
   };
 }
 
-test('Full-stack API flow: health, rates, pickup, tracking, factory RFQ, and admin updates', async () => {
+test('Unit tests: pricing engine, rate lock, state machine, and password/JWT auth', () => {
+  // Platform fee logic (PKR)
+  assert.equal(calculatePlatformFee(0), 0);
+  assert.equal(calculatePlatformFee(1200), 100);
+  assert.equal(calculatePlatformFee(2500), 0);
+
+  // Coupon bonus calculation
+  assert.equal(calculateCouponBonus({ is_active: true, type: 'flat', value: 100, min_order: 500 }, 400), 0);
+  assert.equal(calculateCouponBonus({ is_active: true, type: 'flat', value: 100, min_order: 500 }, 800), 100);
+  assert.equal(
+    calculateCouponBonus({ is_active: true, type: 'percent', value: 10, min_order: 2000, max_discount: 500 }, 8000),
+    500
+  );
+
+  // Rate lock always favors seller
+  assert.equal(applyRateLockMax(62, 70), 70);
+  assert.equal(applyRateLockMax(62, 55), 62);
+
+  // Invoice full split formula
+  const split = computeInvoiceSplit({
+    lineItems: [
+      { actualQty: 12, finalRate: 62 }, // 744
+      { actualQty: 5, finalRate: 152 }, // 760
+    ],
+    sparePartBonus: 200,
+    platformFee: 100,
+    deductions: [{ reason: 'Moisture', amount: 50 }],
+    couponBonus: 100,
+  });
+  assert.equal(split.grossAmount, 1504);
+  assert.equal(split.deductionTotal, 50);
+  assert.equal(split.netPayout, 1504 + 200 + 100 - 100 - 50);
+
+  // State machine transitions
+  assert.equal(canTransition('CREATED', 'ASSIGNED', 'admin'), true);
+  assert.equal(canTransition('ASSIGNED', 'PICKER_ON_THE_WAY', 'picker'), true);
+  assert.equal(canTransition('COMPLETED', 'CREATED', 'picker'), false);
+  assert.equal(getStepIndex('CREATED'), 0);
+  assert.equal(getStepIndex('COMPLETED'), 5);
+
+  // Password hashing & JWT
+  const hash = hashPassword('secret123');
+  assert.equal(verifyPassword('secret123', hash), true);
+  assert.equal(verifyPassword('wrong', hash), false);
+  const token = signToken({ sub: 'u1', role: 'customer', email: 'a@b.pk' });
+  const decoded = verifyToken(token);
+  assert.equal(decoded.email, 'a@b.pk');
+  assert.equal(decoded.role, 'customer');
+});
+
+test('Integration tests (Neon Postgres): email signup verification, full pickup lifecycle, invoice, B2B RFQ, and RBAC', async () => {
   const { baseUrl, cleanup } = await startTestServer();
+  const db = getDb();
+  const testEmail = `test-${Date.now()}@puranakart.pk`;
+  let createdPickupId = null;
+  let createdOrderNo = null;
+  let createdRfqId = null;
+
   try {
-    // 1. Health & Theme verification
+    // 1. Health & Neon connectivity
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.ok, true);
-    assert.equal(health.theme.primaryTeal, '#0B4625');
-    assert.equal(health.theme.copperAccent, '#158A24');
-    assert.equal(health.theme.warmSand, '#D8EDE0');
-    assert.equal(health.theme.creamSurface, '#F4FAF5');
+    assert.equal(health.currency, 'Rs.');
+    assert.equal(health.database.connected, true);
+    assert.equal(health.blobConfigured, true);
 
-    // 2. Rates cover newspapers, books, boxes, clothes, tools, electronics
+    // 2. Rates catalog (Pakistani PKR rates + freshness + reject list)
     const ratesRes = await fetch(`${baseUrl}/api/rates?city=Karachi`);
     assert.equal(ratesRes.status, 200);
     const ratesData = await ratesRes.json();
-    assert.ok(ratesData.items.length >= 20);
-    for (const cat of [
-      'Newspapers',
-      'Books & Pages',
-      'Boxes & Packaging',
-      'Clothes & Textiles',
-      'Tools & Hardware',
-      'Electronics & E-Waste',
-    ]) {
-      assert.ok(ratesData.categories.includes(cat), `Missing category: ${cat}`);
-    }
+    assert.ok(ratesData.items.length >= 24);
+    assert.ok(ratesData.rejectList.length >= 3);
+    assert.ok(ratesData.lastUpdatedAgo);
 
-    // 3. Seller OTP flow
-    const otpReq = await fetch(`${baseUrl}/api/auth/otp/request`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: '+923001112233' }),
-    });
-    const otpData = await otpReq.json();
-    assert.equal(otpReq.status, 200);
-    assert.ok(otpData.demoOtp);
-
-    const otpVerify = await fetch(`${baseUrl}/api/auth/otp/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: '+923001112233', code: otpData.demoOtp }),
-    });
-    assert.equal(otpVerify.status, 200);
-
-    // 4. Create pickup booking & track it
-    const pickupRes = await fetch(`${baseUrl}/api/pickups`, {
+    // 3. Email Signup -> 6-digit verification code -> Verified account creation
+    const reqCodeRes = await fetch(`${baseUrl}/api/auth/signup/request-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        sellerName: 'Bilal Book Store',
-        phone: '+923001112233',
+        name: 'Smoke Test User',
+        email: testEmail,
+        phone: '+923009998877',
         city: 'Lahore',
-        address: 'Shop 9, Urdu Bazar',
-        slotDate: '2026-12-10',
+        password: 'password123',
+      }),
+    });
+    assert.equal(reqCodeRes.status, 200);
+    const reqCodeData = await reqCodeRes.json();
+    assert.ok(reqCodeData.demoVerificationCode, 'Expected demoVerificationCode when RESEND_API_KEY is unset');
+
+    // Wrong code rejected
+    const badVerifyRes = await fetch(`${baseUrl}/api/auth/signup/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: testEmail, code: '000000' }),
+    });
+    assert.equal(badVerifyRes.status, 401);
+
+    // Correct code creates verified account
+    const verifyRes = await fetch(`${baseUrl}/api/auth/signup/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: testEmail, code: reqCodeData.demoVerificationCode }),
+    });
+    assert.equal(verifyRes.status, 201);
+    const verifyData = await verifyRes.json();
+    assert.equal(verifyData.user.emailVerified, true);
+    assert.equal(verifyData.user.role, 'customer');
+    const customerToken = verifyData.token;
+
+    // 4. Coupon validation
+    const cpnRes = await fetch(`${baseUrl}/api/coupons/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'FIRST100', grossAmount: 1000 }),
+    });
+    assert.equal(cpnRes.status, 200);
+    const cpnData = await cpnRes.json();
+    assert.equal(cpnData.coupon.bonusAmount, 100);
+
+    // 5. Create pickup booking with coupon, gift, and Wallet payout
+    const pickupRes = await fetch(`${baseUrl}/api/pickups`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: JSON.stringify({
+        sellerName: 'Smoke Test User',
+        phone: '+923009998877',
+        city: 'Lahore',
+        pickupType: 'home',
+        address: 'House 12, Model Town',
+        landmark: 'Near Park',
+        floor: 'Ground',
+        slotDate: '2026-12-25',
         slotWindow: '11:00 AM - 01:00 PM',
-        payoutMethod: 'Bank Transfer',
+        payoutMethod: 'Wallet',
+        giftChoice: 'jute-bag',
+        couponCode: 'FIRST100',
         workingSparesIncluded: true,
-        items: [
-          { rateId: 'rate-2', estQty: 30 },
-          { rateId: 'rate-6', estQty: 1 },
-        ],
+        items: [{ rateId: 'rate-1', estQty: 15 }],
       }),
     });
     assert.equal(pickupRes.status, 201);
     const createdPickup = await pickupRes.json();
-    assert.match(createdPickup.pickup.bookingCode, /^PKP-\d+$/);
+    createdPickupId = createdPickup.pickup.id;
+    createdOrderNo = createdPickup.pickup.orderNo;
+    assert.match(createdOrderNo, /^PKP-\d+$/);
+    assert.match(createdPickup.pickup.otpCode, /^\d{4}$/);
+    assert.match(createdPickup.pickup.qrToken, /^PKQ-/);
+    assert.equal(createdPickup.pickup.couponDiscount, 100);
 
-    const trackRes = await fetch(`${baseUrl}/api/pickups?code=${createdPickup.pickup.bookingCode}`);
-    assert.equal(trackRes.status, 200);
-    const tracked = await trackRes.json();
-    assert.equal(tracked.items.length, 1);
-    assert.equal(tracked.items[0].sellerName, 'Bilal Book Store');
+    // 6. Unauthorized admin route rejected
+    const unauthRes = await fetch(`${baseUrl}/api/admin/dashboard`);
+    assert.equal(unauthRes.status, 401);
 
-    // 5. Factory Spare Parts & B2B RFQ submission
+    // 7. Admin login & assign picker1
+    const adminLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@puranakart.pk', password: 'admin123' }),
+    });
+    assert.equal(adminLoginRes.status, 200);
+    const adminLogin = await adminLoginRes.json();
+    const adminToken = adminLogin.token;
+
+    const pickersRes = await fetch(`${baseUrl}/api/admin/pickers`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(pickersRes.status, 200);
+    const pickersData = await pickersRes.json();
+    const picker1 = pickersData.items.find((p) => p.email === 'picker1@puranakart.pk');
+    assert.ok(picker1);
+
+    const assignRes = await fetch(`${baseUrl}/api/admin/pickups/${createdPickupId}/assign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ pickerId: picker1.id }),
+    });
+    assert.equal(assignRes.status, 200);
+
+    // 8. Picker login -> On the way -> Arrived -> Verify OTP -> Submit live weight
+    const pickerLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'picker1@puranakart.pk', password: 'picker123' }),
+    });
+    assert.equal(pickerLoginRes.status, 200);
+    const pickerToken = (await pickerLoginRes.json()).token;
+
+    const onWayRes = await fetch(`${baseUrl}/api/picker/orders/${createdPickupId}/status`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pickerToken}` },
+      body: JSON.stringify({ status: 'PICKER_ON_THE_WAY' }),
+    });
+    assert.equal(onWayRes.status, 200);
+
+    const verifyOtpRes = await fetch(`${baseUrl}/api/picker/orders/${createdPickupId}/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pickerToken}` },
+      body: JSON.stringify({ otpCode: createdPickup.pickup.otpCode }),
+    });
+    assert.equal(verifyOtpRes.status, 200);
+
+    const itemId = createdPickup.pickup.items[0].itemId;
+    const weighRes = await fetch(`${baseUrl}/api/picker/orders/${createdPickupId}/weigh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pickerToken}` },
+      body: JSON.stringify({
+        weights: [{ itemId, actualQty: 16.5 }],
+        sparePartBonus: 50,
+        deductions: [],
+      }),
+    });
+    assert.equal(weighRes.status, 200);
+
+    // 9. Customer confirms weight -> auto-generates invoice + instant Wallet credit
+    const confirmRes = await fetch(`${baseUrl}/api/pickups/${createdPickupId}/confirm-weight`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${customerToken}` },
+      body: JSON.stringify({}),
+    });
+    assert.equal(confirmRes.status, 200);
+    const confirmed = await confirmRes.json();
+    assert.equal(confirmed.pickup.status, 'COMPLETED');
+    assert.ok(confirmed.pickup.invoice);
+    assert.ok(confirmed.pickup.payout.utr);
+
+    // Printable HTML invoice endpoint works
+    const printRes = await fetch(`${baseUrl}/api/invoices/${createdOrderNo}/print`);
+    assert.equal(printRes.status, 200);
+    const printHtml = await printRes.text();
+    assert.match(printHtml, /puranaKart/);
+    assert.match(printHtml, /Net Paid to Seller/);
+
+    // Wallet credited
+    const walletRes = await fetch(`${baseUrl}/api/wallet`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(walletRes.status, 200);
+    const walletData = await walletRes.json();
+    assert.equal(walletData.balance, confirmed.pickup.invoice.netPayout);
+
+    // 10. Factory Spare Parts & B2B RFQ
     const sparesRes = await fetch(`${baseUrl}/api/spare-parts?grade=Grade%20A`);
     assert.equal(sparesRes.status, 200);
     const spares = await sparesRes.json();
@@ -106,49 +283,31 @@ test('Full-stack API flow: health, rates, pickup, tracking, factory RFQ, and adm
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        companyName: 'Lahore Precision Industries',
-        contactPerson: 'Engr. Usman',
+        companyName: 'Test Engineering Works',
+        contactPerson: 'Engr. Test',
         phone: '+923224445566',
         partId: spares.items[0].id,
-        requestedQty: 5,
+        requestedQty: 2,
         deliveryCity: 'Lahore',
       }),
     });
     assert.equal(rfqRes.status, 201);
-    const rfqData = await rfqRes.json();
-    assert.match(rfqData.rfq.rfqCode, /^RFQ-\d+$/);
-
-    // 6. Unauthorized admin route rejected, then authorized admin updates pickup & RFQ
-    const unauthRes = await fetch(`${baseUrl}/api/factory-rfqs`);
-    assert.equal(unauthRes.status, 401);
-
-    const loginRes = await fetch(`${baseUrl}/api/auth/admin-login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@puranakart.local', password: 'admin123' }),
-    });
-    const loginData = await loginRes.json();
-    assert.equal(loginRes.status, 200);
-    assert.ok(loginData.token);
-
-    const patchPickup = await fetch(`${baseUrl}/api/pickups/${createdPickup.pickup.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${loginData.token}`,
-      },
-      body: JSON.stringify({ status: 'Paid & Completed', sparePartBonus: 500 }),
-    });
-    assert.equal(patchPickup.status, 200);
-    const patchedPickup = await patchPickup.json();
-    assert.equal(patchedPickup.pickup.status, 'Paid & Completed');
-    assert.ok(patchedPickup.pickup.finalPayout > 0);
+    createdRfqId = (await rfqRes.json()).rfq.id;
   } finally {
+    // Cleanup temporary smoke-test rows from Neon
+    if (createdPickupId) {
+      await db.query('DELETE FROM pickups WHERE id = $1', [createdPickupId]).catch(() => {});
+    }
+    if (createdRfqId) {
+      await db.query('DELETE FROM factory_rfqs WHERE id = $1', [createdRfqId]).catch(() => {});
+    }
+    await db.query('DELETE FROM email_verification_codes WHERE email = $1', [testEmail]).catch(() => {});
+    await db.query('DELETE FROM users WHERE email = $1', [testEmail]).catch(() => {});
     await cleanup();
   }
 });
 
-test('Serverless handler (api/[...slug].js & server.js default export) handles static and pre-parsed JSON body', async () => {
+test('Serverless handler (api/[...slug].js & server.js default export) works with Vercel catch-all', async () => {
   const serverHandler = require('../server');
   const apiHandler = require('../api/[...slug]');
 
@@ -168,42 +327,20 @@ test('Serverless handler (api/[...slug].js & server.js default export) handles s
         }
       },
       get statusCode() { return statusCode; },
-      get headers() { return headers; },
       get text() { return body.toString('utf8'); },
     };
   }
 
-  // Test server.js default handler serving "/"
   const homeRes = createMockRes();
   await serverHandler({ url: '/', method: 'GET', headers: { host: 'puranakart.vercel.app' } }, homeRes);
   assert.equal(homeRes.statusCode, 200);
   assert.match(homeRes.text, /puranaKart/);
 
-  // Test api/index.js handling "/api/health" and pre-parsed req.body POST
-  const healthRes = createMockRes();
-  await apiHandler({ url: '/api/health', method: 'GET', headers: { host: 'puranakart.vercel.app' } }, healthRes);
-  assert.equal(healthRes.statusCode, 200);
-  assert.equal(JSON.parse(healthRes.text).service, 'puranaKart');
-
-  const otpRes = createMockRes();
-  await apiHandler(
-    {
-      url: '/api/auth/otp/request',
-      method: 'POST',
-      headers: { host: 'puranakart.vercel.app' },
-      body: { phone: '+923001112233' },
-    },
-    otpRes
-  );
-  assert.equal(otpRes.statusCode, 200);
-  assert.equal(JSON.parse(otpRes.text).ok, true);
-
-  // Test Vercel catch-all [...slug] restoration with query parameters
   const rewriteRes = createMockRes();
   await apiHandler(
     {
-      url: '/api/[...slug]?city=Karachi',
-      query: { slug: ['rates'], city: 'Karachi' },
+      url: '/api/[...slug]?city=Lahore',
+      query: { slug: ['rates'], city: 'Lahore' },
       method: 'GET',
       headers: { host: 'puranakart.vercel.app' },
     },
@@ -212,5 +349,5 @@ test('Serverless handler (api/[...slug].js & server.js default export) handles s
   assert.equal(rewriteRes.statusCode, 200);
   const rewriteJson = JSON.parse(rewriteRes.text);
   assert.equal(rewriteJson.ok, true);
-  assert.equal(rewriteJson.city, 'Karachi');
+  assert.equal(rewriteJson.city, 'Lahore');
 });
