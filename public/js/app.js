@@ -362,6 +362,63 @@
       tab === 'login' ? 'Sign in with Email' : tab === 'signup' ? 'Create Verified Account' : 'Verify Your Email';
   }
 
+  const ITEM_PHOTO_MAP = {
+    newspaper: '/assets/items/newspaper.jpg',
+    books: '/assets/items/books.jpg',
+    boxes: '/assets/items/boxes.jpg',
+    clothes: '/assets/items/clothes.jpg',
+    tools: '/assets/items/power-tool.jpg',
+    'power-tool': '/assets/items/power-tool.jpg',
+    gym: '/assets/items/power-tool.jpg',
+    cpu: '/assets/items/electronics.jpg',
+    laptop: '/assets/items/electronics.jpg',
+    metal: '/assets/items/metal.jpg',
+  };
+
+  const CITY_CARDS = [
+    { name: 'Lahore', label: 'Central Sorting Hub', img: '/assets/cities/lahore.jpg' },
+    { name: 'Karachi', label: 'SITE Industrial Hub', img: '/assets/cities/karachi.jpg' },
+    { name: 'Islamabad / Rawalpindi', display: 'Islamabad', label: 'I-9 Industrial Area', img: '/assets/cities/islamabad.jpg' },
+    { name: 'Multan', label: 'Doorstep Pickup Zone', img: '/assets/cities/multan.jpg' },
+  ];
+
+  const STEP_DETAILS = [
+    {
+      num: '01',
+      title: 'Book & Lock PKR Rate',
+      desc: 'Select your scrap items, choose a 2-hour doorstep slot, and lock today’s live PKR rate automatically.',
+      badge: 'Rate Protection Active',
+      detail: 'If live market rates rise on your pickup day, you automatically receive the higher rate.',
+    },
+    {
+      num: '02',
+      title: 'OTP Verify & Digital Weigh',
+      desc: 'Share your 4-digit OTP with our Scrap Hero and watch every kg weighed live on a calibrated scale.',
+      badge: '100% Scale Verified',
+      detail: 'Scale photos upload securely via Vercel Blob and require your confirmation before invoicing.',
+    },
+    {
+      num: '03',
+      title: 'Instant Payout & PDF Receipt',
+      desc: 'Get paid on the spot via Cash, JazzCash, Easypaisa, Bank, or Wallet with a full-split printable invoice.',
+      badge: 'Zero Hidden Deductions',
+      detail: 'Track every transaction reference (UTR), bonus coupon, and spare-part payout inside your receipt.',
+    },
+  ];
+
+  function renderLoadingState(label = 'Loading live data from Neon Postgres...') {
+    root.innerHTML = `
+      <section class="hk-section">
+        <div class="container">
+          <div class="hk-loader-wrap">
+            <div class="hk-spinner" aria-hidden="true"></div>
+            <span>${escapeHtml(label)}</span>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
   async function navigate(view) {
     stopPolling();
     cleanupAnimations();
@@ -370,28 +427,44 @@
     window.location.hash = `#${view}`;
     setActiveNav(view);
 
-    if (view === 'home') {
-      await Promise.all([loadRates(), loadSpareParts(), loadAnalytics()]);
-    } else if (view === 'rates') {
-      await loadRates();
-    } else if (view === 'pickup') {
-      await Promise.all([loadRates(), loadCoupons()]);
-    } else if (view === 'factories') {
-      await loadSpareParts();
-    } else if (view === 'track') {
-      if (state.user) {
-        try {
-          const mine = await api('/api/pickups?mine=true');
-          state.myPickups = mine.items || [];
-        } catch {
-          state.myPickups = [];
+    // Show crisp loader immediately so page never flashes blank white
+    if (
+      (view === 'home' && state.rates.length === 0) ||
+      (view === 'rates' && state.rates.length === 0) ||
+      (view === 'factories' && state.spareParts.length === 0) ||
+      view === 'picker' ||
+      view === 'admin'
+    ) {
+      renderLoadingState();
+    }
+
+    try {
+      if (view === 'home') {
+        await Promise.all([loadRates(), loadSpareParts(), loadAnalytics()]);
+      } else if (view === 'rates') {
+        await loadRates();
+      } else if (view === 'pickup') {
+        await Promise.all([loadRates(), loadCoupons()]);
+      } else if (view === 'factories') {
+        await loadSpareParts();
+      } else if (view === 'track') {
+        if (state.user) {
+          try {
+            const mine = await api('/api/pickups?mine=true');
+            state.myPickups = mine.items || [];
+          } catch {
+            state.myPickups = [];
+          }
         }
+        startTrackPolling();
+      } else if (view === 'picker') {
+        await loadPickerData();
+      } else if (view === 'admin') {
+        await loadAdminData();
       }
-      startTrackPolling();
-    } else if (view === 'picker') {
-      await loadPickerData();
-    } else if (view === 'admin') {
-      await loadAdminData();
+    } catch (err) {
+      console.error('[Navigate Error]', view, err);
+      showToast(err.message || 'Could not refresh live data.');
     }
 
     render();
@@ -399,14 +472,21 @@
   }
 
   // ===== Reusable Cards =====
+  function renderRateVisual(item) {
+    const photoUrl = ITEM_PHOTO_MAP[item.iconKey];
+    if (photoUrl) {
+      return `<img src="${photoUrl}" alt="${escapeHtml(item.name)}" class="hk-rate-photo" loading="lazy" />`;
+    }
+    return window.ReValoraIcons.getItemIcon(item.iconKey);
+  }
+
   function renderRateCard(item) {
-    const iconSvg = window.ReValoraIcons.getItemIcon(item.iconKey);
     const rateDisplay = formatMoney(item.effectiveRate || item.currentRate);
     return `
       <article class="hk-rate-card">
         <div class="hk-rate-icon-box">
           ${item.badge ? `<span class="hk-rate-badge">${escapeHtml(item.badge)}</span>` : ''}
-          ${iconSvg}
+          ${renderRateVisual(item)}
         </div>
         <h3 class="hk-rate-title">${escapeHtml(item.name)}</h3>
         <p class="hk-rate-note">${escapeHtml(item.note || item.factoryOutput)}</p>
@@ -455,66 +535,64 @@
     `;
   }
 
-  // ===== View 1: Home (Exact Home Keepr Vertical Rhythm & Sections) =====
+  // ===== View 1: Home (Centered Hero + City Photos + Photo Rate Cards + Animated 3-Step Pipeline) =====
   function renderHome() {
-    const popularRates = state.rates.slice(0, 8);
+    // Prefer items that have crisp studio photographs on the Home preview (all 7 unique photos + 1 electronics/metal)
+    const homePreferredIds = ['rate-1', 'rate-2', 'rate-3', 'rate-4', 'rate-6', 'rate-7', 'rate-15', 'rate-5'];
+    const popularRates = homePreferredIds
+      .map((id) => state.rates.find((r) => r.id === id))
+      .filter(Boolean);
+    const previewRates = popularRates.length >= 6 ? popularRates : state.rates.slice(0, 8);
     const previewSpares = state.spareParts.slice(0, 4);
     const s = state.analytics || { totalRateItems: 24, sparePartSkus: 8, totalPickups: 3 };
 
     return `
-      <!-- HERO SECTION (Exact Home Keepr 2-Column Split + Cutout Portrait) -->
+      <!-- HERO SECTION (Clean Centered Headline & Subtext — No Portrait Image) -->
       <section class="hk-hero">
         <div class="container">
-          <div class="hk-hero-grid">
-            <div class="hk-hero-left">
-              <div class="hk-pill hk-pill-sm">
-                <span class="hk-dot-pulse"></span>
-                <span>Trusted across 6 cities in Pakistan.</span>
-              </div>
-
-              <h1 class="hero-heading">
-                Fair PKR scrap prices<br/>
-                <span class="accent">at your doorstep!</span>
-              </h1>
-
-              <p class="hero-subtext">
-                Calibrated digital-scale weighing, instant JazzCash &amp; Easypaisa payouts, and tested Grade A/B/C spare parts for factories.
-              </p>
-
-              <div class="hero-cta-row">
-                <button type="button" class="hk-btn-primary" data-nav="pickup">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
-                  <span>Schedule Pickup</span>
-                </button>
-                <button type="button" class="hk-pill" data-nav="rates">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-                  <span>View Scrap Rates</span>
-                </button>
-              </div>
+          <div class="hk-hero-center">
+            <div class="hk-pill hk-pill-sm">
+              <span class="hk-dot-pulse"></span>
+              <span>Trusted across Pakistan · Digital Scale Verified</span>
             </div>
 
-            <div class="hk-hero-right">
-              <img src="/assets/hero-pro-puranakart.png" alt="puranaKart Verified Scrap Hero" class="hk-hero-pro-img" />
+            <h1 class="hero-heading">
+              Fair PKR scrap prices<br/>
+              <span class="accent">at your doorstep!</span>
+            </h1>
+
+            <p class="hero-subtext">
+              Calibrated digital-scale weighing, instant JazzCash &amp; Easypaisa payouts, and tested Grade A/B/C spare parts supplied directly to factories.
+            </p>
+
+            <div class="hero-cta-row">
+              <button type="button" class="hk-btn-primary" data-nav="pickup">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
+                <span>Schedule Pickup</span>
+              </button>
+              <button type="button" class="hk-pill" data-nav="rates">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                <span>View Scrap Rates</span>
+              </button>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- SECTION 2: CONTINUOUS MARQUEE STRIP (Pakistan Service Cities & Payouts) -->
+      <!-- SECTION 2: LIVE ACROSS PAKISTAN (4 Real City Photographs) -->
       <section class="hk-featured-section">
-        <div class="container">
+        <div class="container hk-reveal">
           <span class="hk-pill">Live across Pakistan</span>
-          <div id="featuredViewport" class="featured-viewport">
-            <div id="featuredTrack" class="featured-track">
-              <div class="featured-logo-card"><strong>Lahore</strong><span>Central Sorting Hub</span></div>
-              <div class="featured-logo-card"><strong>Karachi</strong><span>SITE Industrial Hub</span></div>
-              <div class="featured-logo-card"><strong>Islamabad</strong><span>I-9 Industrial Area</span></div>
-              <div class="featured-logo-card"><strong>Faisalabad</strong><span>Mill Supply Zone</span></div>
-              <div class="featured-logo-card"><strong>Sialkot</strong><span>Workshop Network</span></div>
-              <div class="featured-logo-card"><strong>Multan</strong><span>Doorstep Pickup</span></div>
-              <div class="featured-logo-card"><strong>JazzCash</strong><span>Instant Transfer</span></div>
-              <div class="featured-logo-card"><strong>Easypaisa</strong><span>Instant Transfer</span></div>
-            </div>
+          <div class="pk-cities-grid">
+            ${CITY_CARDS.map((c) => `
+              <article class="pk-city-card" data-city-pick="${escapeHtml(c.name)}" title="View live PKR rates in ${escapeHtml(c.display || c.name)}">
+                <img src="${c.img}" alt="${escapeHtml(c.display || c.name)}, Pakistan" loading="lazy" />
+                <div class="pk-city-overlay">
+                  <strong>${escapeHtml(c.display || c.name)}</strong>
+                  <span>${escapeHtml(c.label)}</span>
+                </div>
+              </article>
+            `).join('')}
           </div>
         </div>
       </section>
@@ -575,26 +653,43 @@
           </div>
 
           <div class="hk-rates-grid">
-            ${popularRates.map((r) => renderRateCard(r)).join('')}
+            ${previewRates.map((r) => renderRateCard(r)).join('')}
           </div>
         </div>
       </section>
 
-      <!-- SECTION 5: 3D PERSPECTIVE ROTATING RING SHOWCASE (Exact Home Keepr Dark Band) -->
-      <section id="how-it-works" class="hk-stage" aria-label="puranaKart live items showcase">
-        <div class="hk-bg" aria-hidden="true"></div>
-        <div class="hk-canvas">
-          <div class="hk-stack">
-            <h2 class="hk-h1 l1">SELL SCRAP &amp; EARN</h2>
-            <h2 class="hk-h1 l2">IN 3 SIMPLE STEPS</h2>
-            <p class="hk-sub"><b>${s.totalRateItems} verified items</b> picked digitally across Pakistan.</p>
-            <button type="button" class="hk-btn-secondary hk-cta2" data-nav="pickup">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
-              <span>Schedule Pickup</span>
-            </button>
+      <!-- SECTION 5: ANIMATED 3-STEP INTERACTIVE PROGRESS PIPELINE (Original Animation) -->
+      <section id="how-it-works" class="pk-steps-band" aria-label="Sell scrap in 3 simple steps">
+        <div class="container hk-reveal">
+          <div class="pk-steps-head">
+            <span class="hk-pill" style="background:rgba(255,255,255,0.08);border-color:rgba(255,255,255,0.18);color:#d1fae5">How It Works</span>
+            <h2 class="pk-steps-title">SELL SCRAP &amp; EARN<br/><span>IN 3 SIMPLE STEPS</span></h2>
+            <p class="pk-steps-sub">A transparent, digital-first pickup flow built for households, offices &amp; workshops across Pakistan.</p>
           </div>
-          <div class="hk-showcase">
-            <div class="hk-ring" id="hkRing"></div>
+
+          <div class="pk-steps-rail-wrap" id="pkStepsWrap">
+            <div class="pk-steps-rail-bg" aria-hidden="true">
+              <div class="pk-steps-rail-fill" id="pkStepsRailFill"></div>
+            </div>
+
+            <div class="pk-steps-grid">
+              ${STEP_DETAILS.map((st, idx) => `
+                <button type="button" class="pk-step-card ${idx === 0 ? 'is-active' : ''}" data-step-idx="${idx}">
+                  <div class="pk-step-num">${st.num}</div>
+                  <h3>${escapeHtml(st.title)}</h3>
+                  <p>${escapeHtml(st.desc)}</p>
+                  <span class="pk-step-bar" aria-hidden="true"></span>
+                </button>
+              `).join('')}
+            </div>
+
+            <div class="pk-steps-preview" id="pkStepsPreview">
+              <div class="pk-steps-preview-copy" id="pkStepsPreviewCopy">
+                <strong>${escapeHtml(STEP_DETAILS[0].badge)}</strong>
+                <span>${escapeHtml(STEP_DETAILS[0].detail)}</span>
+              </div>
+              <button type="button" class="hk-btn-green" data-nav="pickup">Schedule Pickup →</button>
+            </div>
           </div>
         </div>
       </section>
@@ -1417,86 +1512,54 @@
     });
   }
 
-  function init3DRingShowcase() {
-    const stage = document.getElementById('how-it-works');
-    const ringEl = document.getElementById('hkRing');
-    if (!stage || !ringEl || state.rates.length === 0) return;
+  function initStepsPipeline() {
+    const wrap = document.getElementById('pkStepsWrap');
+    const railFill = document.getElementById('pkStepsRailFill');
+    const copyEl = document.getElementById('pkStepsPreviewCopy');
+    if (!wrap || !railFill || !copyEl) return;
 
-    const N = 37;
-    const R = 891;
-    const STEP = 360 / N;
-    const CULL = 42;
-    const SPEED = 1.9;
-    const cards = [];
+    const cards = Array.from(wrap.querySelectorAll('.pk-step-card'));
+    let active = 0;
+    let paused = false;
 
-    for (let i = 0; i < N; i++) {
-      const item = state.rates[i % state.rates.length];
-      const card = document.createElement('div');
-      card.className = 'hk-ring-card';
-      card.title = item.name;
-      card.innerHTML = `
-        <div class="hk-ring-card-icon">${window.ReValoraIcons.getItemIcon(item.iconKey)}</div>
-        <div class="hk-ring-card-title">${escapeHtml(item.name)}</div>
-        <div class="hk-ring-card-price">${formatMoney(item.effectiveRate || item.currentRate)}/${escapeHtml(item.unit)}</div>
-      `;
-      card.addEventListener('click', () => {
-        addToCart(item);
-        navigate('pickup');
-      });
-      ringEl.appendChild(card);
-      cards.push(card);
-    }
-
-    let phase = -2;
-    function placeCards() {
-      for (let i = 0; i < N; i++) {
-        const a = ((i * STEP + phase) % 360 + 540) % 360 - 180;
-        const card = cards[i];
-        if (Math.abs(a) > CULL) {
-          card.style.visibility = 'hidden';
-          continue;
+    const applyStep = (idx) => {
+      active = idx;
+      cards.forEach((c, i) => {
+        c.classList.remove('is-active');
+        if (i === active) {
+          // Force animation restart for the glowing timer bar
+          void c.offsetWidth;
+          c.classList.add('is-active');
         }
-        card.style.visibility = 'visible';
-        const r = (a * Math.PI) / 180;
-        const c = Math.cos(r);
-        const x = R * Math.sin(r);
-        const z = R * (1 - c);
-        const b = Math.min(1.06, 0.88 + 0.35 * (1 / c - 1));
-        card.style.transform = `translate3d(${x.toFixed(2)}px, 0px, ${z.toFixed(2)}px) rotateY(${(-a).toFixed(3)}deg)`;
-        card.style.filter = `brightness(${b.toFixed(3)})`;
-      }
-    }
+      });
+      const pct = active === 0 ? 0 : active === 1 ? 50 : 100;
+      railFill.style.width = `${pct}%`;
 
-    function updateScale() {
-      const vw = stage.clientWidth || window.innerWidth;
-      if (vw <= 700) {
-        stage.style.removeProperty('--hk-k');
-        stage.style.removeProperty('--hk-fill');
-      } else {
-        const k = Math.min(vw / 1172, Math.max(window.innerHeight, 620) / 560);
-        stage.style.setProperty('--hk-k', Math.min(k, 1.2).toFixed(5));
-        stage.style.setProperty('--hk-fill', '0px');
-      }
-      placeCards();
-    }
+      const detail = STEP_DETAILS[active];
+      copyEl.innerHTML = `<strong>${escapeHtml(detail.badge)}</strong><span>${escapeHtml(detail.detail)}</span>`;
+      copyEl.style.animation = 'none';
+      void copyEl.offsetWidth;
+      copyEl.style.animation = '';
+    };
 
-    updateScale();
-    window.addEventListener('resize', updateScale);
+    cards.forEach((card, i) => {
+      card.addEventListener('click', () => applyStep(i));
+    });
 
-    let rafId = null;
-    let lastT = performance.now();
-    function loop(now) {
-      const dt = Math.min((now - lastT) / 1000, 0.1);
-      lastT = now;
-      phase -= SPEED * dt;
-      placeCards();
-      rafId = requestAnimationFrame(loop);
-    }
-    rafId = requestAnimationFrame(loop);
+    const onEnter = () => { paused = true; };
+    const onLeave = () => { paused = false; };
+    wrap.addEventListener('mouseenter', onEnter);
+    wrap.addEventListener('mouseleave', onLeave);
+
+    applyStep(0);
+    const timer = setInterval(() => {
+      if (!paused) applyStep((active + 1) % cards.length);
+    }, 3400);
 
     animCleanups.push(() => {
-      if (rafId) cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', updateScale);
+      clearInterval(timer);
+      wrap.removeEventListener('mouseenter', onEnter);
+      wrap.removeEventListener('mouseleave', onLeave);
     });
   }
 
@@ -1523,10 +1586,16 @@
   }
 
   function initHomeInteractions() {
-    initMarquee('featuredViewport', 'featuredTrack', 50);
     initMarquee('reviewsViewport', 'reviewsTrack', 40);
-    init3DRingShowcase();
+    initStepsPipeline();
     initScrollReveals();
+
+    root.querySelectorAll('[data-city-pick]').forEach((card) => {
+      card.addEventListener('click', () => {
+        state.city = card.dataset.cityPick;
+        navigate('rates');
+      });
+    });
 
     const faqItems = root.querySelectorAll('.faq-item');
     faqItems.forEach((item) => {
