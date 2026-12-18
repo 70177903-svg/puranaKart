@@ -29,15 +29,12 @@
     selectedCategory: 'All',
     rateQuery: '',
     coupons: [],
-    appliedCoupon: null, // { code, bonusAmount, description }
+    appliedCoupon: null,
     spareParts: [],
-    spareCategories: ['All'],
     selectedGrade: 'All',
-    selectedSpareCat: 'All',
     spareQuery: '',
     cart: [],
     bookingPhotoUrl: '',
-    quickPhone: '',
     lastBooking: null,
     trackedPickups: null,
     trackedQuery: '',
@@ -61,6 +58,7 @@
   const toastBox = document.getElementById('toast-box');
   let toastTimer = null;
   let pollTimer = null;
+  let animCleanups = [];
 
   function escapeHtml(str) {
     return String(str ?? '')
@@ -75,11 +73,18 @@
     toastBox.textContent = msg;
     toastBox.classList.remove('hidden');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastBox.classList.add('hidden'), 3600);
+    toastTimer = setTimeout(() => toastBox.classList.add('hidden'), 3400);
   }
 
   function formatMoney(num) {
     return `${state.currency} ${Math.round(Number(num || 0)).toLocaleString()}`;
+  }
+
+  function cleanupAnimations() {
+    while (animCleanups.length) {
+      const fn = animCleanups.pop();
+      try { fn(); } catch {}
+    }
   }
 
   async function api(url, options = {}) {
@@ -110,18 +115,61 @@
   }
 
   function updateAuthHeader() {
-    const btn = document.getElementById('header-auth-btn');
-    if (!btn) return;
+    const slot = document.getElementById('authHeaderSlot');
+    const mobSlot = document.getElementById('mobileAuthMenuSlot');
     if (state.user) {
-      btn.classList.add('logged-in');
-      const shortName = String(state.user.name || 'Account').split(' ')[0];
-      const wallet = state.user.walletBalance ? ` • ${formatMoney(state.user.walletBalance)}` : '';
-      btn.textContent = `${shortName} (${state.user.role})${wallet}`;
-      btn.title = `${state.user.email} — Click to log out`;
+      const first = escapeHtml(String(state.user.name || 'User').split(' ')[0]);
+      const walletTxt = state.user.walletBalance ? ` · ${formatMoney(state.user.walletBalance)}` : '';
+      if (slot) {
+        slot.innerHTML = `
+          <button type="button" id="header-user-btn" class="hk-pill hk-pill-sm is-active" title="${escapeHtml(state.user.email)}">
+            <span>${first} (${escapeHtml(state.user.role)})${walletTxt}</span>
+          </button>
+          <button type="button" id="header-logout-btn" class="hk-pill hk-pill-sm">
+            <span>Log out</span>
+          </button>
+        `;
+        document.getElementById('header-user-btn').addEventListener('click', () => {
+          if (state.user.role === 'admin') navigate('admin');
+          else if (state.user.role === 'picker') navigate('picker');
+          else navigate('track');
+        });
+        document.getElementById('header-logout-btn').addEventListener('click', () => {
+          saveAuth('', null);
+          showToast('Logged out successfully.');
+          render();
+        });
+      }
+      if (mobSlot) {
+        mobSlot.innerHTML = `
+          <div class="hk-menu-divider"></div>
+          <button type="button" class="hk-menu-item" id="mob-logout-btn"><span>Log out (${first})</span></button>
+        `;
+        document.getElementById('mob-logout-btn').addEventListener('click', () => {
+          closeMoreMenu();
+          saveAuth('', null);
+          showToast('Logged out successfully.');
+          render();
+        });
+      }
     } else {
-      btn.classList.remove('logged-in');
-      btn.textContent = 'Login / Sign Up';
-      btn.title = 'Log in or create verified email account';
+      if (slot) {
+        slot.innerHTML = `
+          <button type="button" id="header-signin-btn" class="hk-pill hk-pill-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>Sign in</span>
+          </button>
+          <button type="button" id="header-signup-btn" class="hk-pill hk-pill-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+            <span>Create Account</span>
+          </button>
+        `;
+        document.getElementById('header-signin-btn').addEventListener('click', () => openAuthModal('login'));
+        document.getElementById('header-signup-btn').addEventListener('click', () => openAuthModal('signup'));
+      }
+      if (mobSlot) {
+        mobSlot.innerHTML = '';
+      }
     }
   }
 
@@ -167,9 +215,7 @@
   }
 
   async function uploadPhotoFile(file, folder = 'scale-photos') {
-    if (!state.token) {
-      throw new Error('Please log in first to upload photos.');
-    }
+    if (!state.token) throw new Error('Please sign in first to upload photos.');
     const dataUrl = await fileToDataUrl(file);
     const res = await api('/api/uploads/photo', {
       method: 'POST',
@@ -189,9 +235,7 @@
       state.freeGifts = h.freeGifts || state.freeGifts;
       state.rejectList = h.rejectList || state.rejectList;
       state.blobConfigured = Boolean(h.blobConfigured);
-    } catch {
-      // Ignore transient
-    }
+    } catch {}
 
     if (state.token) {
       try {
@@ -217,6 +261,22 @@
     state.lastUpdatedAgo = data.lastUpdatedAgo || 'Just now';
   }
 
+  async function loadSpareParts() {
+    const params = new URLSearchParams({
+      grade: state.selectedGrade,
+      q: state.spareQuery,
+    });
+    const data = await api(`/api/spare-parts?${params.toString()}`);
+    state.spareParts = data.items;
+  }
+
+  async function loadAnalytics() {
+    try {
+      const data = await api('/api/analytics');
+      state.analytics = data.stats;
+    } catch {}
+  }
+
   async function loadCoupons() {
     try {
       const data = await api('/api/coupons');
@@ -226,25 +286,9 @@
     }
   }
 
-  async function loadSpareParts() {
-    const params = new URLSearchParams({
-      grade: state.selectedGrade,
-      category: state.selectedSpareCat,
-      q: state.spareQuery,
-    });
-    const data = await api(`/api/spare-parts?${params.toString()}`);
-    state.spareParts = data.items;
-    state.spareCategories = data.categories;
-  }
-
-  async function loadAnalytics() {
-    const data = await api('/api/analytics');
-    state.analytics = data.stats;
-  }
-
   function setActiveNav(view) {
-    document.querySelectorAll('.nav-link').forEach((el) => {
-      el.classList.toggle('active', el.dataset.nav === view);
+    document.querySelectorAll('.hk-nav .hk-pill').forEach((el) => {
+      el.classList.toggle('is-active', el.dataset.nav === view);
     });
   }
 
@@ -263,21 +307,71 @@
         const res = await api(`/api/pickups?${state.trackedQuery}`);
         state.trackedPickups = res.items;
         if (state.view === 'track') render();
-      } catch {
-        // silent poll
-      }
+      } catch {}
     }, 6000);
+  }
+
+  // "..." Menu Controls
+  const moreMenuBtn = document.getElementById('moreMenuBtn');
+  const moreMenuPopover = document.getElementById('moreMenuPopover');
+
+  function closeMoreMenu() {
+    if (!moreMenuPopover || !moreMenuBtn) return;
+    moreMenuPopover.classList.add('hidden');
+    moreMenuBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  if (moreMenuBtn && moreMenuPopover) {
+    moreMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = moreMenuPopover.classList.contains('hidden');
+      moreMenuPopover.classList.toggle('hidden', !willOpen);
+      moreMenuBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.addEventListener('click', (e) => {
+      if (!moreMenuPopover.classList.contains('hidden') && !e.target.closest('#moreMenuWrap')) {
+        closeMoreMenu();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !moreMenuPopover.classList.contains('hidden')) {
+        closeMoreMenu();
+      }
+    });
+  }
+
+  // Auth Modal
+  function openAuthModal(tab = 'login') {
+    document.getElementById('auth-modal').classList.remove('hidden');
+    switchAuthTab(tab);
+  }
+
+  function closeAuthModal() {
+    document.getElementById('auth-modal').classList.add('hidden');
+  }
+
+  function switchAuthTab(tab) {
+    document.querySelectorAll('.hk-auth-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.authTab === tab);
+    });
+    document.getElementById('login-form').classList.toggle('hidden', tab !== 'login');
+    document.getElementById('signup-form').classList.toggle('hidden', tab !== 'signup');
+    document.getElementById('verify-email-form').classList.toggle('hidden', tab !== 'verify');
+    document.getElementById('auth-tabs').classList.toggle('hidden', tab === 'verify');
+    document.getElementById('auth-modal-title').textContent =
+      tab === 'login' ? 'Sign in with Email' : tab === 'signup' ? 'Create Verified Account' : 'Verify Your Email';
   }
 
   async function navigate(view) {
     stopPolling();
+    cleanupAnimations();
+    closeMoreMenu();
     state.view = view;
     window.location.hash = `#${view}`;
     setActiveNav(view);
-    document.getElementById('main-nav').classList.remove('open');
 
     if (view === 'home') {
-      await Promise.all([loadRates(), loadAnalytics(), loadCoupons()]);
+      await Promise.all([loadRates(), loadSpareParts(), loadAnalytics()]);
     } else if (view === 'rates') {
       await loadRates();
     } else if (view === 'pickup') {
@@ -304,189 +398,349 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  // ===== Auth Modal Helpers =====
-  function openAuthModal(tab = 'login') {
-    const modal = document.getElementById('auth-modal');
-    modal.classList.remove('hidden');
-    switchAuthTab(tab);
-  }
-
-  function closeAuthModal() {
-    document.getElementById('auth-modal').classList.add('hidden');
-  }
-
-  function switchAuthTab(tab) {
-    document.querySelectorAll('.auth-tab').forEach((b) => {
-      b.classList.toggle('active', b.dataset.authTab === tab);
-    });
-    document.getElementById('login-form').classList.toggle('hidden', tab !== 'login');
-    document.getElementById('signup-form').classList.toggle('hidden', tab !== 'signup');
-    document.getElementById('verify-email-form').classList.toggle('hidden', tab !== 'verify');
-    document.getElementById('auth-tabs').classList.toggle('hidden', tab === 'verify');
-    const title = document.getElementById('auth-modal-title');
-    if (title) {
-      title.textContent =
-        tab === 'login' ? 'Log In with Email' : tab === 'signup' ? 'Create Verified Account' : 'Verify Your Email';
-    }
-  }
-
-  // ===== Shared Cards =====
-  function renderRateCard(item, showAddBtn = true) {
+  // ===== Reusable Cards =====
+  function renderRateCard(item) {
     const iconSvg = window.ReValoraIcons.getItemIcon(item.iconKey);
     const rateDisplay = formatMoney(item.effectiveRate || item.currentRate);
     return `
-      <article class="rate-card">
-        <div class="rate-card-top">
-          ${item.badge ? `<span class="rate-badge">${escapeHtml(item.badge)}</span>` : '<span></span>'}
-          ${item.spareBonusMax > 0 ? `<span class="bonus-chip">+${formatMoney(item.spareBonusMax)} spare bonus</span>` : ''}
+      <article class="hk-rate-card">
+        <div class="hk-rate-icon-box">
+          ${item.badge ? `<span class="hk-rate-badge">${escapeHtml(item.badge)}</span>` : ''}
+          ${iconSvg}
         </div>
-        <div class="rate-icon">${iconSvg}</div>
-        <h4 class="rate-name">${escapeHtml(item.name)}</h4>
-        <p class="rate-note">${escapeHtml(item.note || item.factoryOutput)}</p>
-        <div class="rate-meta-line">Min qty: ${item.minQty || 1} ${escapeHtml(item.unit)} • Updated ${escapeHtml(item.updatedAgo || 'Today')}</div>
-        ${item.rejectNote ? `<div class="rate-meta-line" style="color:#b91c1c">Note: ${escapeHtml(item.rejectNote)}</div>` : ''}
-        <div class="rate-price-pill">
-          <span class="old-price">${formatMoney(item.baseRate)}</span>
-          <strong>${rateDisplay}/${escapeHtml(item.unit)}</strong>
+        <h3 class="hk-rate-title">${escapeHtml(item.name)}</h3>
+        <p class="hk-rate-note">${escapeHtml(item.note || item.factoryOutput)}</p>
+        <div class="hk-rate-meta">Min ${item.minQty || 1} ${escapeHtml(item.unit)} · ${escapeHtml(item.updatedAgo || 'Today')}</div>
+        <div class="hk-rate-footer">
+          <div class="hk-rate-price">
+            <span class="hk-rate-old">${formatMoney(item.baseRate)}</span>
+            <span class="hk-rate-current">${rateDisplay}/${escapeHtml(item.unit)}</span>
+          </div>
+          <button type="button" class="hk-pill hk-pill-sm" data-add-id="${escapeHtml(item.id)}">+ Add</button>
         </div>
-        ${
-          showAddBtn
-            ? `<button type="button" class="btn btn-outline btn-sm btn-add-rate" data-add-id="${escapeHtml(item.id)}">+ Add to Pickup</button>`
-            : ''
-        }
       </article>
     `;
   }
 
-  function renderRejectStrip() {
+  function renderSpareCard(sp) {
+    const gradeClass = sp.grade === 'Grade A' ? 'hk-grade-a' : sp.grade === 'Grade B' ? 'hk-grade-b' : 'hk-grade-c';
     return `
-      <div class="reject-strip">
-        <strong>What we do NOT accept (Reject List):</strong>
-        <div class="reject-pills">
-          ${state.rejectList.map((r) => `<span class="reject-pill">✕ ${escapeHtml(r)}</span>`).join('')}
+      <article class="hk-spare-card">
+        <div class="hk-spare-top">
+          <span class="hk-grade-pill ${gradeClass}">${escapeHtml(sp.grade)}</span>
+          <span class="hk-sku-pill">${escapeHtml(sp.sku)}</span>
+        </div>
+        <h3 class="hk-spare-title">${escapeHtml(sp.title)}</h3>
+        <p class="hk-spare-spec">${escapeHtml(sp.testedSpec)}</p>
+        <div class="hk-spare-meta">
+          <div><strong>For:</strong> ${escapeHtml(sp.targetIndustry)}</div>
+          <div><strong>Stock:</strong> ${sp.availableQty.toLocaleString()} ${escapeHtml(sp.unit)} (MOQ ${sp.minOrderQty})</div>
+        </div>
+        <div class="hk-spare-footer">
+          <span class="hk-spare-price">${formatMoney(sp.pricePerUnit)}/${escapeHtml(sp.unit)}</span>
+          <button type="button" class="hk-pill hk-pill-sm btn-open-rfq" data-part-id="${escapeHtml(sp.id)}">Request Quote</button>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderRejectBox() {
+    return `
+      <div class="hk-reject-box">
+        <strong>Items we do not accept</strong>
+        <div class="hk-reject-pills">
+          ${state.rejectList.map((r) => `<span class="hk-reject-pill">✕ ${escapeHtml(r)}</span>`).join('')}
         </div>
       </div>
     `;
   }
 
-  // ===== View 1: Home =====
+  // ===== View 1: Home (Exact Home Keepr Vertical Rhythm & Sections) =====
   function renderHome() {
-    const popular = state.rates.filter((r) => r.popular).slice(0, 6);
-    const s = state.analytics || {
-      totalPickups: 3,
-      totalSellerPaid: 4059,
-      sparePartSkus: 8,
-      totalRateItems: 24,
-    };
+    const popularRates = state.rates.slice(0, 8);
+    const previewSpares = state.spareParts.slice(0, 4);
+    const s = state.analytics || { totalRateItems: 24, sparePartSkus: 8, totalPickups: 3 };
 
     return `
-      <section class="hero-section">
-        <div class="container hero-grid">
-          <div class="hero-copy">
-            <span class="eyebrow">
-              <span class="freshness-chip"><span class="freshness-dot"></span>PKR Rates Updated ${escapeHtml(state.lastUpdatedAgo)}</span>
-            </span>
-            <h1>Sell Old Scrap at <span class="accent-teal">Fair PKR Rates</span> — We Supply <span class="accent-copper">Tested Factory Spares!</span></h1>
-            <p class="hero-lead">
-              Digital-scale doorstep pickup across Lahore, Karachi, Islamabad, Faisalabad, Sialkot &amp; Multan.
-              Instant <strong>JazzCash, Easypaisa, Bank or Wallet</strong> payouts with full-split invoice receipts.
-            </p>
-
-            <form id="hero-quick-form" class="quick-phone-pill">
-              <span class="country-code">+92</span>
-              <input type="tel" id="hero-phone-input" placeholder="Enter WhatsApp / mobile number" value="${escapeHtml(state.quickPhone)}" required />
-              <button type="submit" class="btn btn-primary">Schedule Pickup →</button>
-            </form>
-
-            ${state.coupons.length > 0 ? `
-              <div class="promo-strip">
-                ${state.coupons.map((c) => `<span class="promo-chip">🎁 Code ${escapeHtml(c.code)}: ${escapeHtml(c.description)}</span>`).join('')}
-              </div>
-            ` : ''}
-
-            <div class="trust-row">
-              <span><strong>4.9★</strong> Verified Scrap Heroes</span>
-              <span><strong>${s.totalRateItems}+</strong> Live PKR Items</span>
-              <span><strong>FREE</strong> Pickup above ${formatMoney(state.platformFeeWaiveAbove)}</span>
-            </div>
-          </div>
-
-          <div class="hero-visual-card">
-            <div class="scale-banner-top">
-              <span class="badge-sand">100% Digital Scale Guarantee</span>
-              <span class="badge-teal">Zero Hidden Cuts</span>
-            </div>
-            <div class="scale-svg-wrap">${window.ReValoraIcons.scaleIllustration}</div>
-            <div class="circular-mini-flow">
-              <div><strong>1. Book &amp; Lock Rate</strong><span>Snapshot guaranteed</span></div>
-              <div><strong>2. OTP + Digital Weigh</strong><span>Confirm live on phone</span></div>
-              <div><strong>3. Instant Payout</strong><span>Full-split PDF invoice</span></div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="section">
+      <!-- HERO SECTION (Exact Home Keepr 2-Column Split + Cutout Portrait) -->
+      <section class="hk-hero">
         <div class="container">
-          <div class="section-head-row">
-            <div>
-              <span class="eyebrow">Today's Live Rate Card (${escapeHtml(state.city)})</span>
-              <h2>Popular Scrap &amp; Reusable Items</h2>
+          <div class="hk-hero-grid">
+            <div class="hk-hero-left">
+              <div class="hk-pill hk-pill-sm">
+                <span class="hk-dot-pulse"></span>
+                <span>Trusted across 6 cities in Pakistan.</span>
+              </div>
+
+              <h1 class="hero-heading">
+                Fair PKR scrap prices<br/>
+                <span class="accent">at your doorstep!</span>
+              </h1>
+
+              <p class="hero-subtext">
+                Calibrated digital-scale weighing, instant JazzCash &amp; Easypaisa payouts, and tested Grade A/B/C spare parts for factories.
+              </p>
+
+              <div class="hero-cta-row">
+                <button type="button" class="hk-btn-primary" data-nav="pickup">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
+                  <span>Schedule Pickup</span>
+                </button>
+                <button type="button" class="hk-pill" data-nav="rates">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+                  <span>View Scrap Rates</span>
+                </button>
+              </div>
             </div>
-            <a href="#rates" data-nav="rates" class="link-teal">View all ${s.totalRateItems} rates →</a>
+
+            <div class="hk-hero-right">
+              <img src="/assets/hero-pro-puranakart.png" alt="puranaKart Verified Scrap Hero" class="hk-hero-pro-img" />
+            </div>
           </div>
-          <div class="rate-grid">${popular.map((r) => renderRateCard(r)).join('')}</div>
-          ${renderRejectStrip()}
         </div>
       </section>
 
-      <section class="section section-alt">
-        <div class="container dual-grid">
-          <div class="segment-card">
-            <span class="badge-teal">Households, Offices &amp; Workshops</span>
-            <h3>Fair Payouts + Verified Invoice Split</h3>
-            <p>Book a 2-hour doorstep slot, pick a free eco gift, apply promo codes like <strong>FIRST100</strong>, verify your picker with OTP/QR, and download a printable invoice receipt.</p>
-            <button type="button" class="btn btn-primary" data-nav="pickup">Book Free Pickup →</button>
+      <!-- SECTION 2: CONTINUOUS MARQUEE STRIP (Pakistan Service Cities & Payouts) -->
+      <section class="hk-featured-section">
+        <div class="container">
+          <span class="hk-pill">Live across Pakistan</span>
+          <div id="featuredViewport" class="featured-viewport">
+            <div id="featuredTrack" class="featured-track">
+              <div class="featured-logo-card"><strong>Lahore</strong><span>Central Sorting Hub</span></div>
+              <div class="featured-logo-card"><strong>Karachi</strong><span>SITE Industrial Hub</span></div>
+              <div class="featured-logo-card"><strong>Islamabad</strong><span>I-9 Industrial Area</span></div>
+              <div class="featured-logo-card"><strong>Faisalabad</strong><span>Mill Supply Zone</span></div>
+              <div class="featured-logo-card"><strong>Sialkot</strong><span>Workshop Network</span></div>
+              <div class="featured-logo-card"><strong>Multan</strong><span>Doorstep Pickup</span></div>
+              <div class="featured-logo-card"><strong>JazzCash</strong><span>Instant Transfer</span></div>
+              <div class="featured-logo-card"><strong>Easypaisa</strong><span>Instant Transfer</span></div>
+            </div>
           </div>
-          <div class="segment-card segment-card-dark">
-            <span class="badge-sand">Factories &amp; Industries (B2B)</span>
-            <h3>Tested Grade A/B/C Spare Parts</h3>
-            <p>Source refurbished motors, HVAC compressors, copper winding coils, cotton wiping rags, and pressed OCC cardboard bales directly from our sorting hubs.</p>
-            <button type="button" class="btn btn-copper" data-nav="factories">Browse Factory Spares (${s.sparePartSkus} SKUs) →</button>
+        </div>
+      </section>
+
+      <!-- SECTION 3: OUR PROMISE (3 Stat Cards) -->
+      <section id="why-us" class="hk-section hk-section-muted">
+        <div class="container hk-reveal">
+          <div class="hk-section-head">
+            <span class="hk-pill">Our Promise</span>
+            <h2 class="hk-section-title">No more haggling with local kabadiwalas.</h2>
+            <p class="hk-section-desc">Every pickup uses a calibrated digital scale, locked PKR rates, OTP doorstep verification, and a full-split printable invoice.</p>
+          </div>
+
+          <div class="hk-stats-grid">
+            <div class="hk-stat-card">
+              <div class="hk-stat-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+              </div>
+              <div>
+                <p class="hk-stat-val">${s.totalRateItems}<span>+</span></p>
+                <p class="hk-stat-label">Live PKR scrap rate items</p>
+              </div>
+            </div>
+
+            <div class="hk-stat-card">
+              <div class="hk-stat-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              </div>
+              <div>
+                <p class="hk-stat-val">100<span>%</span></p>
+                <p class="hk-stat-label">Digital scale verified weights</p>
+              </div>
+            </div>
+
+            <div class="hk-stat-card">
+              <div class="hk-stat-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+              </div>
+              <div>
+                <p class="hk-stat-val">${s.sparePartSkus}<span>+</span></p>
+                <p class="hk-stat-label">Tested factory spare-part SKUs</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: SCRAP RATES CARDS PREVIEW -->
+      <section class="hk-section">
+        <div class="container hk-reveal">
+          <div class="hk-section-head-row">
+            <div style="max-width:38rem">
+              <span class="hk-pill">Live Scrap Rates</span>
+              <h2 class="hk-section-title">Transparent PKR rates.</h2>
+              <p class="hk-section-desc">Updated ${escapeHtml(state.lastUpdatedAgo)} · Free pickup above ${formatMoney(state.platformFeeWaiveAbove)} · Rate lock protects your payout.</p>
+            </div>
+            <button type="button" class="hk-pill" data-nav="rates">See all ${s.totalRateItems} items →</button>
+          </div>
+
+          <div class="hk-rates-grid">
+            ${popularRates.map((r) => renderRateCard(r)).join('')}
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5: 3D PERSPECTIVE ROTATING RING SHOWCASE (Exact Home Keepr Dark Band) -->
+      <section id="how-it-works" class="hk-stage" aria-label="puranaKart live items showcase">
+        <div class="hk-bg" aria-hidden="true"></div>
+        <div class="hk-canvas">
+          <div class="hk-stack">
+            <h2 class="hk-h1 l1">SELL SCRAP &amp; EARN</h2>
+            <h2 class="hk-h1 l2">IN 3 SIMPLE STEPS</h2>
+            <p class="hk-sub"><b>${s.totalRateItems} verified items</b> picked digitally across Pakistan.</p>
+            <button type="button" class="hk-btn-secondary hk-cta2" data-nav="pickup">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
+              <span>Schedule Pickup</span>
+            </button>
+          </div>
+          <div class="hk-showcase">
+            <div class="hk-ring" id="hkRing"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: FACTORY SPARES (B2B) CARDS PREVIEW -->
+      <section class="hk-section">
+        <div class="container hk-reveal">
+          <div class="hk-section-head-row">
+            <div style="max-width:38rem">
+              <span class="hk-pill">Factory Spares (B2B)</span>
+              <h2 class="hk-section-title">Tested spare parts &amp; raw feedstock.</h2>
+              <p class="hk-section-desc">Collected, dismantled, bench-tested &amp; supplied directly to Pakistani manufacturing industries.</p>
+            </div>
+            <button type="button" class="hk-pill" data-nav="factories">Browse all SKUs →</button>
+          </div>
+
+          <div class="hk-spares-grid">
+            ${previewSpares.map((sp) => renderSpareCard(sp)).join('')}
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 7: CLIENT TESTIMONIALS MARQUEE -->
+      <section class="hk-section hk-section-muted">
+        <div class="container hk-reveal">
+          <div class="reviews-ref-panel">
+            <span class="reviews-ref-watermark" aria-hidden="true">“</span>
+            <div style="text-align:center;max-width:36rem;margin:0 auto 24px;position:relative;z-index:2">
+              <span class="hk-pill">Our Testimonials</span>
+              <p style="margin:12px 0 0;font-size:15px;color:var(--zinc-600)">Trusted by households, workshops &amp; factories across Pakistan.</p>
+            </div>
+
+            <div id="reviewsViewport" class="reviews-marquee-viewport">
+              <div id="reviewsTrack" class="reviews-marquee-track">
+                <article class="ref-review-card">
+                  <div class="ref-review-avatar">T</div>
+                  <strong style="font-size:14px">Tariq Mehmood</strong>
+                  <span style="font-size:11px;color:var(--zinc-500)">Lahore</span>
+                  <p class="ref-quote-box">“Digital scale weight matched exactly and JazzCash payment hit my phone before the rider left. Best akhbar rate in Johar Town.”</p>
+                </article>
+                <article class="ref-review-card">
+                  <div class="ref-review-avatar">A</div>
+                  <strong style="font-size:14px">Ayesha Siddiqui</strong>
+                  <span style="font-size:11px;color:var(--zinc-500)">Karachi</span>
+                  <p class="ref-quote-box">“Booked in 2 minutes, got a 4-digit OTP on screen, and received a clean printable invoice with zero hidden cuts.”</p>
+                </article>
+                <article class="ref-review-card">
+                  <div class="ref-review-avatar">K</div>
+                  <strong style="font-size:14px">Engr. Kamran Raza</strong>
+                  <span style="font-size:11px;color:var(--zinc-500)">Faisalabad</span>
+                  <p class="ref-quote-box">“We buy refurbished induction motors and cotton wiping rags monthly. Huge cost saving with verified QA specs.”</p>
+                </article>
+                <article class="ref-review-card">
+                  <div class="ref-review-avatar">S</div>
+                  <strong style="font-size:14px">Sanaullah Khan</strong>
+                  <span style="font-size:11px;color:var(--zinc-500)">Lahore</span>
+                  <p class="ref-quote-box">“Consistent moisture-checked OCC cardboard bales delivered on schedule. Finally an organized scrap partner.”</p>
+                </article>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 8: FAQ ACCORDION -->
+      <section id="faqs" class="hk-section">
+        <div class="container hk-reveal">
+          <div class="hk-section-head">
+            <span class="hk-pill">FAQ</span>
+            <h2 class="hk-section-title">Frequently Asked Questions</h2>
+            <p class="hk-section-desc">Everything you need to know about selling scrap or sourcing factory spare parts.</p>
+          </div>
+
+          <div class="faq-list">
+            <div class="faq-item active">
+              <button type="button" class="faq-button">
+                <span>How does the Rate Lock Guarantee work?</span>
+                <span class="faq-icon">+</span>
+              </button>
+              <div class="faq-content">
+                Your PKR rate is locked when you book a pickup. If the live market rate goes up on your pickup day, you automatically receive the HIGHER rate — always in your favor.
+              </div>
+            </div>
+            <div class="faq-item">
+              <button type="button" class="faq-button">
+                <span>How is weight verified at my doorstep?</span>
+                <span class="faq-icon">+</span>
+              </button>
+              <div class="faq-content">
+                Our Scrap Hero verifies your 4-digit OTP or QR token before weighing on a calibrated digital scale. You confirm every item's weight right on your phone before instant payout is triggered.
+              </div>
+            </div>
+            <div class="faq-item">
+              <button type="button" class="faq-button">
+                <span>Which payout methods do you support in Pakistan?</span>
+                <span class="faq-icon">+</span>
+              </button>
+              <div class="faq-content">
+                We support instant Cash at doorstep, JazzCash, Easypaisa, Bank Transfer (IBAN), and puranaKart Wallet — with a full-split printable invoice and transaction reference.
+              </div>
+            </div>
+            <div class="faq-item">
+              <button type="button" class="faq-button">
+                <span>Can factories buy tested spare parts in bulk?</span>
+                <span class="faq-icon">+</span>
+              </button>
+              <div class="faq-content">
+                Yes! Browse Grade A/B/C items in the Factory Spares tab and submit an RFQ. Our hub engineers supply tested motors, HVAC compressors, copper coils, wiping rags, and OCC bales.
+              </div>
+            </div>
           </div>
         </div>
       </section>
     `;
   }
 
-  // ===== View 2: Rates =====
+  // ===== View 2: Full Scrap Rates (Cards) =====
   function renderRatesView() {
     return `
-      <section class="section">
+      <section class="hk-section">
         <div class="container">
-          <div class="section-head-row">
+          <div class="hk-section-head-row">
             <div>
-              <span class="eyebrow">Live Rate Discovery • Neon Postgres</span>
-              <h2>Pakistan Scrap Rate Card (${escapeHtml(state.city)})</h2>
+              <span class="hk-pill"><span class="hk-dot-pulse"></span><span>Updated ${escapeHtml(state.lastUpdatedAgo)}</span></span>
+              <h2 class="hk-section-title">Scrap Rate Card (${escapeHtml(state.city)})</h2>
+              <p class="hk-section-desc">Free pickup on orders ≥ ${formatMoney(state.platformFeeWaiveAbove)}. All prices in Pakistani Rupees (PKR).</p>
             </div>
-            <span class="freshness-chip"><span class="freshness-dot"></span>Updated ${escapeHtml(state.lastUpdatedAgo)}</span>
+            <button type="button" class="hk-btn-primary" data-nav="pickup">Schedule Pickup (${state.cart.length})</button>
           </div>
 
-          <div class="filter-bar">
-            <select id="rates-city-select">
+          <div class="hk-filter-row">
+            <select id="rates-city-select" class="hk-select">
               ${state.zones.map((z) => `<option value="${escapeHtml(z)}" ${z === state.city ? 'selected' : ''}>${escapeHtml(z)}</option>`).join('')}
             </select>
-            <input type="search" id="rates-search-input" placeholder="Search akhbar, gatta, copper, loha, AC, laptop..." value="${escapeHtml(state.rateQuery)}" />
+            <input type="search" id="rates-search-input" class="hk-input" placeholder="Search akhbar, gatta, copper, loha, AC, laptop..." value="${escapeHtml(state.rateQuery)}" />
           </div>
 
-          <div class="category-tabs">
-            ${state.categories.map((cat) => `<button type="button" class="cat-tab ${cat === state.selectedCategory ? 'active' : ''}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`).join('')}
+          <div class="hk-cat-strip">
+            ${state.categories.map((cat) => `<button type="button" class="hk-pill hk-pill-sm ${cat === state.selectedCategory ? 'is-active' : ''}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`).join('')}
           </div>
 
-          <div class="rate-grid">
-            ${state.rates.length > 0 ? state.rates.map((r) => renderRateCard(r)).join('') : '<p class="empty-msg">No items match your filter.</p>'}
+          <div class="hk-rates-grid">
+            ${state.rates.length > 0 ? state.rates.map((r) => renderRateCard(r)).join('') : '<div class="hk-empty" style="grid-column:1/-1">No items match your filter.</div>'}
           </div>
-          ${renderRejectStrip()}
+
+          ${renderRejectBox()}
         </div>
       </section>
     `;
@@ -500,31 +754,31 @@
     if (state.lastBooking) {
       const b = state.lastBooking;
       return `
-        <section class="section">
-          <div class="container narrow-box">
-            <div class="confirm-card">
-              <span class="badge-teal">Pickup Confirmed &amp; Rate Locked!</span>
-              <h2>Booking Code: <code>${escapeHtml(b.orderNo)}</code></h2>
-              <p>Share this OTP / QR code with your Scrap Hero at the doorstep before weighing begins.</p>
-              <div class="doorstep-verify-card">
+        <section class="hk-section">
+          <div class="container hk-narrow">
+            <div class="hk-panel">
+              <span class="hk-status-badge">Pickup Confirmed · Rate Locked</span>
+              <h2 class="hk-section-title" style="font-size:26px">Order <code>${escapeHtml(b.orderNo)}</code></h2>
+              <p class="hk-section-desc" style="font-size:14.5px">Share this OTP or QR token with your Scrap Hero at the doorstep before weighing begins.</p>
+              <div class="hk-verify-card">
                 <div>
-                  <div style="font-size:12px;opacity:.85">Doorstep Verification OTP</div>
-                  <div class="otp-big">${escapeHtml(b.otpCode)}</div>
+                  <div style="font-size:11px;opacity:.85;margin-bottom:4px">Doorstep OTP</div>
+                  <div class="hk-otp-big">${escapeHtml(b.otpCode)}</div>
                 </div>
                 <div>
-                  <div style="font-size:12px;opacity:.85">QR Token</div>
-                  <div class="qr-badge">${escapeHtml(b.qrToken)}</div>
+                  <div style="font-size:11px;opacity:.85;margin-bottom:4px">QR Token</div>
+                  <div class="hk-qr-badge">${escapeHtml(b.qrToken)}</div>
                 </div>
               </div>
-              <div class="fee-summary-box">
-                <div class="fee-row"><span>Estimated Gross Value</span><strong>${formatMoney(b.estimatedTotal)}</strong></div>
-                <div class="fee-row"><span>Upfront Platform Fee</span><strong>${b.platformFee > 0 ? '- ' + formatMoney(b.platformFee) : 'FREE'}</strong></div>
-                ${b.couponDiscount > 0 ? `<div class="fee-row"><span>Coupon Bonus (${escapeHtml(b.couponCode)})</span><strong style="color:#158a24">+ ${formatMoney(b.couponDiscount)}</strong></div>` : ''}
-                <div class="fee-row total"><span>Est. Net Payout (${escapeHtml(b.payoutMethod)})</span><span>${formatMoney(b.estimatedTotal + b.couponDiscount - b.platformFee)}</span></div>
+              <div class="hk-summary-box">
+                <div class="hk-summary-row"><span>Estimated Gross Value</span><strong>${formatMoney(b.estimatedTotal)}</strong></div>
+                <div class="hk-summary-row"><span>Upfront Platform Fee</span><strong>${b.platformFee > 0 ? '- ' + formatMoney(b.platformFee) : 'FREE'}</strong></div>
+                ${b.couponDiscount > 0 ? `<div class="hk-summary-row"><span>Coupon Bonus (${escapeHtml(b.couponCode)})</span><strong style="color:var(--pk-green)">+ ${formatMoney(b.couponDiscount)}</strong></div>` : ''}
+                <div class="hk-summary-row total"><span>Est. Net Payout (${escapeHtml(b.payoutMethod)})</span><span>${formatMoney(b.estimatedTotal + b.couponDiscount - b.platformFee)}</span></div>
               </div>
-              <div class="picker-actions-row">
-                <button type="button" class="btn btn-primary" id="view-created-track-btn">Track This Pickup →</button>
-                <button type="button" class="btn btn-outline" id="book-another-btn">Book Another</button>
+              <div class="hk-actions-row">
+                <button type="button" class="hk-btn-primary" id="view-created-track-btn">Track This Pickup →</button>
+                <button type="button" class="hk-btn-outline" id="book-another-btn">Book Another</button>
               </div>
             </div>
           </div>
@@ -533,180 +787,165 @@
     }
 
     return `
-      <section class="section">
-        <div class="container pickup-layout">
-          <div class="panel-card">
-            <span class="eyebrow">Step 1 — Your Scrap Basket</span>
-            <h2>Items for Doorstep Pickup</h2>
-            <p class="muted">Rates are locked at booking. If market rate rises on pickup day, you get the HIGHER rate automatically!</p>
+      <section class="hk-section hk-section-muted">
+        <div class="container">
+          <div class="hk-section-head">
+            <span class="hk-pill">Doorstep Collection</span>
+            <h2 class="hk-section-title">Schedule a scrap pickup.</h2>
+            <p class="hk-section-desc">Add items, lock live PKR rates, apply a promo code at checkout, and pick your 2-hour slot.</p>
+          </div>
 
-            ${
-              state.cart.length === 0
-                ? `<div class="empty-box">Your bag is empty. Add items from the rate list below or <a href="#rates" data-nav="rates" class="link-teal">browse full rates</a>.</div>`
-                : `<div class="cart-list">
-                    ${state.cart
-                      .map(
-                        (c, idx) => `
-                        <div class="cart-row">
+          <div class="hk-pickup-layout">
+            <div class="hk-panel">
+              <h3 style="font-size:17px;font-weight:700">1. Your Pickup Bag</h3>
+              <p style="font-size:13px;color:var(--zinc-500);margin:4px 0 0">Rates are locked at booking and always adjusted upward if market rates rise.</p>
+
+              ${
+                state.cart.length === 0
+                  ? `<div class="hk-empty" style="margin-top:16px">Your bag is empty. Quick-add below or <a href="#rates" data-nav="rates" style="color:var(--pk-green);font-weight:600">browse rate cards</a>.</div>`
+                  : `<div class="hk-cart-list">
+                      ${state.cart
+                        .map(
+                          (c, idx) => `
+                        <div class="hk-cart-row">
                           <div>
-                            <strong>${escapeHtml(c.name)}</strong>
-                            <div class="muted">${formatMoney(c.unitRate)}/${escapeHtml(c.unit)} (locked)</div>
+                            <strong style="font-size:13.5px">${escapeHtml(c.name)}</strong>
+                            <div style="font-size:12px;color:var(--zinc-500)">${formatMoney(c.unitRate)}/${escapeHtml(c.unit)}</div>
                           </div>
-                          <div class="cart-qty-wrap">
+                          <div class="hk-cart-qty">
                             <input type="number" min="0.5" step="0.5" value="${c.estQty}" data-cart-idx="${idx}" class="cart-qty-input" />
-                            <span>${escapeHtml(c.unit)}</span>
-                            <button type="button" class="btn-icon-del" data-remove-idx="${idx}">✕</button>
+                            <span style="font-size:12px;color:var(--zinc-600)">${escapeHtml(c.unit)}</span>
+                            <button type="button" class="hk-icon-del" data-remove-idx="${idx}" aria-label="Remove">✕</button>
                           </div>
                         </div>`
-                      )
-                      .join('')}
-                  </div>`
-            }
+                        )
+                        .join('')}
+                    </div>`
+              }
 
-            <div class="quick-add-wrap" style="margin-top:14px">
-              <label><span>Quick Add Item</span>
-                <select id="quick-add-select">
+              <div class="hk-field" style="margin-top:16px">
+                <span>Quick Add Item</span>
+                <select id="quick-add-select" class="hk-select">
                   <option value="">-- Select item to add --</option>
                   ${state.rates.map((r) => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)} (${formatMoney(r.effectiveRate)}/${escapeHtml(r.unit)})</option>`).join('')}
                 </select>
-              </label>
-            </div>
+              </div>
 
-            ${totalKg > 0 && totalKg < state.minFreePickupKg && gross < state.platformFeeWaiveAbove ? `
-              <div class="warn-min-kg">⚠ Total weight is ${totalKg.toFixed(1)} kg (below ${state.minFreePickupKg} kg free pickup threshold). Add more items or total Rs. ${state.platformFeeWaiveAbove.toLocaleString()}+ to waive the Rs. ${state.platformFeeFlat} pickup fee!</div>
-            ` : ''}
-
-            <div style="margin-top:14px">
-              <label><span>Have a Promo / Bonus Coupon?</span></label>
-              <div class="coupon-row">
-                <input type="text" id="coupon-code-input" placeholder="e.g. FIRST100, BULK10, CLEAN50" value="${escapeHtml(state.appliedCoupon ? state.appliedCoupon.code : '')}" />
-                <button type="button" class="btn btn-outline btn-sm" id="apply-coupon-btn">Apply</button>
-              </div>
-              ${state.appliedCoupon ? `<div class="rate-meta-line" style="color:#158a24;font-weight:700">✓ Applied ${escapeHtml(state.appliedCoupon.code)}: +${formatMoney(state.appliedCoupon.bonusAmount)} extra bonus!</div>` : ''}
-            </div>
-
-            <div class="fee-summary-box">
-              <div class="fee-row"><span>Estimated Scrap Value</span><strong>${formatMoney(gross)}</strong></div>
-              <div class="fee-row"><span>Upfront Platform Fee (Free ≥ ${formatMoney(state.platformFeeWaiveAbove)})</span><strong>${fee > 0 ? '- ' + formatMoney(fee) : 'FREE'}</strong></div>
-              ${couponBonus > 0 ? `<div class="fee-row"><span>Coupon Bonus</span><strong style="color:#158a24">+ ${formatMoney(couponBonus)}</strong></div>` : ''}
-              <div class="fee-row total"><span>Estimated Net Payout</span><span>${formatMoney(netEstimate)}</span></div>
-            </div>
-          </div>
-
-          <div class="panel-card">
-            <span class="eyebrow">Step 2 — Address, Slot &amp; Payout</span>
-            <h2>Schedule Pickup</h2>
-            <form id="pickup-form" class="form-stack">
-              <div class="form-row-2">
-                <label><span>Your Name *</span><input type="text" id="pkp-name" required value="${escapeHtml(state.user ? state.user.name : '')}" placeholder="Full name" /></label>
-                <label><span>Mobile (+92) *</span><input type="tel" id="pkp-phone" required value="${escapeHtml(state.quickPhone || (state.user && state.user.phone) || '')}" placeholder="+92 300 1234567" /></label>
-              </div>
-              <div class="form-row-2">
-                <label><span>City *</span>
-                  <select id="pkp-city">
-                    ${state.serviceCities.map((c) => `<option value="${escapeHtml(c)}" ${c === state.city ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
-                  </select>
-                </label>
-                <label><span>Pickup Type *</span>
-                  <select id="pkp-type">
-                    <option value="home">Home Doorstep</option>
-                    <option value="society_gate">Society Gate / Plaza</option>
-                    <option value="office">Office Clearance</option>
-                    <option value="workshop">Workshop / Bulk</option>
-                  </select>
-                </label>
-              </div>
-              <label><span>Complete Address *</span><input type="text" id="pkp-address" required placeholder="House/Plot, Street, Sector / Block" /></label>
-              <div class="form-row-2">
-                <label><span>Landmark</span><input type="text" id="pkp-landmark" placeholder="Near mosque / market" /></label>
-                <label><span>Floor</span><input type="text" id="pkp-floor" placeholder="Ground / 2nd Floor" /></label>
-              </div>
-              <div class="form-row-2">
-                <label><span>Pickup Date *</span><input type="date" id="pkp-date" required value="${tomorrow}" /></label>
-                <label><span>2-Hour Slot *</span>
-                  <select id="pkp-slot">
-                    <option>09:00 AM - 11:00 AM</option>
-                    <option selected>11:00 AM - 01:00 PM</option>
-                    <option>02:00 PM - 04:00 PM</option>
-                    <option>04:00 PM - 06:00 PM</option>
-                  </select>
-                </label>
-              </div>
-              <div class="form-row-2">
-                <label><span>Instant Payout Method *</span>
-                  <select id="pkp-payout">
-                    ${state.payoutMethods.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
-                  </select>
-                </label>
-                <label><span>Account / Wallet No.</span><input type="text" id="pkp-account" placeholder="JazzCash / IBAN / mobile" /></label>
-              </div>
-              <label><span>Choose a Free Eco Gift</span>
-                <select id="pkp-gift">
-                  ${state.freeGifts.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.label)}</option>`).join('')}
-                </select>
-              </label>
-              <label class="checkbox-line">
-                <input type="checkbox" id="pkp-spares" />
-                <span>Include working tools / electronics / motors for <strong>extra spare-part bonus</strong></span>
-              </label>
-              ${state.blobConfigured && state.user ? `
-                <label><span>Optional Photo of Scrap / Tools (Vercel Blob)</span>
-                  <input type="file" id="pkp-photo-file" accept="image/*" />
-                  ${state.bookingPhotoUrl ? `<img src="${escapeHtml(state.bookingPhotoUrl)}" class="scale-thumb" alt="Uploaded" style="margin-top:6px" />` : ''}
-                </label>
+              ${totalKg > 0 && totalKg < state.minFreePickupKg && gross < state.platformFeeWaiveAbove ? `
+                <div class="hk-warn">Total weight ${totalKg.toFixed(1)} kg is below ${state.minFreePickupKg} kg free pickup threshold. Add more items or reach ${formatMoney(state.platformFeeWaiveAbove)} to waive the ${formatMoney(state.platformFeeFlat)} fee.</div>
               ` : ''}
-              <label><span>Special Instructions</span><textarea id="pkp-notes" rows="2" placeholder="Gate code, heavy AC deinstallation, parking note..."></textarea></label>
-              <button type="submit" class="btn btn-primary btn-block">Confirm Pickup &amp; Lock Rates</button>
-            </form>
+
+              <div class="hk-field" style="margin-top:16px">
+                <span>Promo Code (Optional: FIRST100, BULK10, CLEAN50)</span>
+                <div style="display:flex;gap:8px">
+                  <input type="text" id="coupon-code-input" class="hk-input" style="flex:1" placeholder="Enter coupon code" value="${escapeHtml(state.appliedCoupon ? state.appliedCoupon.code : '')}" />
+                  <button type="button" class="hk-btn-outline" id="apply-coupon-btn">Apply</button>
+                </div>
+                ${state.appliedCoupon ? `<div style="font-size:12px;color:var(--pk-green);font-weight:600">✓ ${escapeHtml(state.appliedCoupon.code)} applied (+${formatMoney(state.appliedCoupon.bonusAmount)})</div>` : ''}
+              </div>
+
+              <div class="hk-summary-box">
+                <div class="hk-summary-row"><span>Estimated Scrap Value</span><strong>${formatMoney(gross)}</strong></div>
+                <div class="hk-summary-row"><span>Platform Fee (Free ≥ ${formatMoney(state.platformFeeWaiveAbove)})</span><strong>${fee > 0 ? '- ' + formatMoney(fee) : 'FREE'}</strong></div>
+                ${couponBonus > 0 ? `<div class="hk-summary-row"><span>Coupon Bonus</span><strong style="color:var(--pk-green)">+ ${formatMoney(couponBonus)}</strong></div>` : ''}
+                <div class="hk-summary-row total"><span>Estimated Net Payout</span><span>${formatMoney(netEstimate)}</span></div>
+              </div>
+            </div>
+
+            <div class="hk-panel">
+              <h3 style="font-size:17px;font-weight:700;margin-bottom:14px">2. Address, Slot &amp; Payout</h3>
+              <form id="pickup-form" class="hk-form-stack">
+                <div class="hk-form-row-2">
+                  <label class="hk-field"><span>Your Name *</span><input type="text" id="pkp-name" class="hk-input" required value="${escapeHtml(state.user ? state.user.name : '')}" placeholder="Full name" /></label>
+                  <label class="hk-field"><span>Mobile (+92) *</span><input type="tel" id="pkp-phone" class="hk-input" required value="${escapeHtml((state.user && state.user.phone) || '')}" placeholder="+92 300 1234567" /></label>
+                </div>
+                <div class="hk-form-row-2">
+                  <label class="hk-field"><span>City *</span>
+                    <select id="pkp-city" class="hk-select">
+                      ${state.serviceCities.map((c) => `<option value="${escapeHtml(c)}" ${c === state.city ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+                    </select>
+                  </label>
+                  <label class="hk-field"><span>Pickup Type *</span>
+                    <select id="pkp-type" class="hk-select">
+                      <option value="home">Home Doorstep</option>
+                      <option value="society_gate">Society Gate / Plaza</option>
+                      <option value="office">Office Clearance</option>
+                      <option value="workshop">Workshop / Bulk</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="hk-field"><span>Complete Address *</span><input type="text" id="pkp-address" class="hk-input" required placeholder="House/Plot, Street, Sector / Block" /></label>
+                <div class="hk-form-row-2">
+                  <label class="hk-field"><span>Landmark</span><input type="text" id="pkp-landmark" class="hk-input" placeholder="Near mosque / market" /></label>
+                  <label class="hk-field"><span>Floor</span><input type="text" id="pkp-floor" class="hk-input" placeholder="Ground / 2nd Floor" /></label>
+                </div>
+                <div class="hk-form-row-2">
+                  <label class="hk-field"><span>Pickup Date *</span><input type="date" id="pkp-date" class="hk-input" required value="${tomorrow}" /></label>
+                  <label class="hk-field"><span>2-Hour Slot *</span>
+                    <select id="pkp-slot" class="hk-select">
+                      <option>09:00 AM - 11:00 AM</option>
+                      <option selected>11:00 AM - 01:00 PM</option>
+                      <option>02:00 PM - 04:00 PM</option>
+                      <option>04:00 PM - 06:00 PM</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="hk-form-row-2">
+                  <label class="hk-field"><span>Instant Payout Method *</span>
+                    <select id="pkp-payout" class="hk-select">
+                      ${state.payoutMethods.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('')}
+                    </select>
+                  </label>
+                  <label class="hk-field"><span>Account / Wallet No.</span><input type="text" id="pkp-account" class="hk-input" placeholder="JazzCash / IBAN / mobile" /></label>
+                </div>
+                <label class="hk-field"><span>Free Eco Gift</span>
+                  <select id="pkp-gift" class="hk-select">
+                    ${state.freeGifts.map((g) => `<option value="${escapeHtml(g.id)}">${escapeHtml(g.label)}</option>`).join('')}
+                  </select>
+                </label>
+                <label class="hk-checkbox">
+                  <input type="checkbox" id="pkp-spares" />
+                  <span>Include working tools / motors for extra spare-part bonus</span>
+                </label>
+                ${state.blobConfigured && state.user ? `
+                  <label class="hk-field"><span>Optional Photo (Vercel Blob)</span>
+                    <input type="file" id="pkp-photo-file" accept="image/*" />
+                    ${state.bookingPhotoUrl ? `<img src="${escapeHtml(state.bookingPhotoUrl)}" class="hk-scale-thumb" alt="Uploaded" />` : ''}
+                  </label>
+                ` : ''}
+                <label class="hk-field"><span>Instructions</span><textarea id="pkp-notes" class="hk-textarea" rows="2" placeholder="Gate note, AC deinstallation, parking..."></textarea></label>
+                <button type="submit" class="hk-btn-primary btn-block">Confirm Pickup &amp; Lock Rates</button>
+              </form>
+            </div>
           </div>
         </div>
       </section>
     `;
   }
 
-  // ===== View 4: Factory Spares (B2B) =====
+  // ===== View 4: Factory Spares (B2B Cards) =====
   function renderFactoriesView() {
     return `
-      <section class="section">
+      <section class="hk-section">
         <div class="container">
-          <div class="section-head-row">
+          <div class="hk-section-head-row">
             <div>
-              <span class="eyebrow">Circular B2B Industrial Supply</span>
-              <h2>Tested Spare Parts &amp; Raw Feedstock for Factories</h2>
+              <span class="hk-pill">Circular B2B Supply</span>
+              <h2 class="hk-section-title">Factory Spares &amp; Raw Feedstock</h2>
+              <p class="hk-section-desc">Graded, bench-tested industrial components &amp; baled materials ready for dispatch across Pakistan.</p>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" data-nav="pickup">Sell Workshop Scrap →</button>
+            <button type="button" class="hk-btn-outline" data-nav="pickup">Sell Workshop Scrap →</button>
           </div>
 
-          <div class="filter-bar">
-            <select id="spare-grade-select">
+          <div class="hk-filter-row">
+            <select id="spare-grade-select" class="hk-select">
               ${['All', 'Grade A', 'Grade B', 'Grade C'].map((g) => `<option value="${g}" ${g === state.selectedGrade ? 'selected' : ''}>${g}</option>`).join('')}
             </select>
-            <input type="search" id="spare-search-input" placeholder="Search motors, compressor, copper, cardboard bales..." value="${escapeHtml(state.spareQuery)}" />
+            <input type="search" id="spare-search-input" class="hk-input" placeholder="Search motors, compressors, copper, cardboard bales..." value="${escapeHtml(state.spareQuery)}" />
           </div>
 
-          <div class="spare-grid">
-            ${state.spareParts
-              .map(
-                (sp) => `
-              <article class="spare-card">
-                <div class="spare-head">
-                  <span class="grade-badge grade-${sp.grade.slice(-1).toLowerCase()}">${escapeHtml(sp.grade)}</span>
-                  <span class="sku-tag">${escapeHtml(sp.sku)}</span>
-                </div>
-                <h3>${escapeHtml(sp.title)}</h3>
-                <p class="muted">${escapeHtml(sp.testedSpec)}</p>
-                <div class="spare-meta">
-                  <div><strong>Origin:</strong> ${escapeHtml(sp.sourceOrigin)}</div>
-                  <div><strong>For:</strong> ${escapeHtml(sp.targetIndustry)}</div>
-                  <div><strong>Stock:</strong> ${sp.availableQty.toLocaleString()} ${escapeHtml(sp.unit)} (MOQ: ${sp.minOrderQty})</div>
-                </div>
-                <div class="spare-footer">
-                  <strong class="spare-price">${formatMoney(sp.pricePerUnit)} / ${escapeHtml(sp.unit)}</strong>
-                  <button type="button" class="btn btn-copper btn-sm btn-open-rfq" data-part-id="${escapeHtml(sp.id)}">Request Quote</button>
-                </div>
-              </article>`
-              )
-              .join('')}
+          <div class="hk-spares-grid">
+            ${state.spareParts.length > 0 ? state.spareParts.map((sp) => renderSpareCard(sp)).join('') : '<div class="hk-empty" style="grid-column:1/-1">No spare parts matched your search.</div>'}
           </div>
         </div>
       </section>
@@ -718,99 +957,101 @@
     const steps = p.stepperSteps || [];
     const currentIdx = p.stepIndex ?? 0;
     const isCancelled = ['CANCELLED_BY_USER', 'REJECTED'].includes(p.status);
-    const waText = encodeURIComponent(`Hey neighbours! I just scheduled a digital-scale scrap pickup on puranaKart (${p.orderNo}) for ${p.slotDate}. Join & earn extra!`);
+    const waText = encodeURIComponent(`Scheduled my digital-scale scrap pickup on puranaKart (${p.orderNo}) for ${p.slotDate}!`);
 
     return `
-      <div class="track-card" style="margin-bottom:20px">
-        <div class="track-head">
+      <div class="hk-panel" style="margin-bottom:20px">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px">
           <div>
-            <h3>${escapeHtml(p.orderNo)} — ${escapeHtml(p.sellerName)}</h3>
-            <div class="muted">${escapeHtml(p.city)} • ${escapeHtml(p.slotDate)} (${escapeHtml(p.slotWindow)}) • ${escapeHtml(p.pickupType)}</div>
+            <h3 style="font-size:18px;font-weight:700">${escapeHtml(p.orderNo)} — ${escapeHtml(p.sellerName)}</h3>
+            <p style="margin:4px 0 0;font-size:13px;color:var(--zinc-500)">${escapeHtml(p.city)} · ${escapeHtml(p.slotDate)} (${escapeHtml(p.slotWindow)}) · ${escapeHtml(p.pickupType)}</p>
           </div>
-          <span class="status-badge">${escapeHtml(p.statusLabel || p.status)}</span>
+          <span class="hk-status-badge">${escapeHtml(p.statusLabel || p.status)}</span>
         </div>
 
         ${!isCancelled && steps.length > 0 ? `
-          <div class="order-stepper">
+          <div class="hk-order-stepper">
             ${steps.map((st, idx) => `
-              <div class="stepper-item ${idx < currentIdx ? 'done' : idx === currentIdx ? 'current' : ''}">
-                <div class="stepper-dot">${idx < currentIdx ? '✓' : idx + 1}</div>
-                <div class="stepper-label">${escapeHtml(st.label)}</div>
+              <div class="hk-step ${idx < currentIdx ? 'done' : idx === currentIdx ? 'current' : ''}">
+                <div class="hk-step-dot">${idx < currentIdx ? '✓' : idx + 1}</div>
+                <div class="hk-step-lbl">${escapeHtml(st.label)}</div>
               </div>`).join('')}
           </div>` : ''}
 
         ${!isCancelled && p.status !== 'COMPLETED' ? `
-          <div class="doorstep-verify-card">
+          <div class="hk-verify-card">
             <div>
-              <div style="font-size:12px;opacity:.85">Show this OTP to your Scrap Hero on arrival</div>
-              <div class="otp-big">${escapeHtml(p.otpCode)}</div>
+              <div style="font-size:11px;opacity:.85;margin-bottom:4px">Show this OTP to your Scrap Hero on arrival</div>
+              <div class="hk-otp-big">${escapeHtml(p.otpCode)}</div>
             </div>
             <div>
-              <div style="font-size:12px;opacity:.85">QR Verification Token</div>
-              <div class="qr-badge">${escapeHtml(p.qrToken)}</div>
+              <div style="font-size:11px;opacity:.85;margin-bottom:4px">QR Token</div>
+              <div class="hk-qr-badge">${escapeHtml(p.qrToken)}</div>
             </div>
           </div>` : ''}
 
         ${p.picker ? `
-          <div class="fee-summary-box" style="margin-bottom:12px">
-            <strong>Assigned Scrap Hero:</strong> ${escapeHtml(p.picker.name)} • ${escapeHtml(p.picker.phone)} • ${escapeHtml(p.picker.vehicleNo)} • ★ ${p.picker.rating}
+          <div class="hk-summary-box" style="margin-top:0;margin-bottom:14px">
+            <strong>Assigned Scrap Hero:</strong> ${escapeHtml(p.picker.name)} · ${escapeHtml(p.picker.phone)} · ${escapeHtml(p.picker.vehicleNo)} · ★ ${p.picker.rating}
           </div>` : ''}
 
-        <table class="data-table">
-          <thead><tr><th>Item</th><th>Est. Qty</th><th>Actual Weight</th><th>Rate (Locked)</th><th>Proof</th></tr></thead>
-          <tbody>
-            ${p.items.map((it) => `
-              <tr>
-                <td>${escapeHtml(it.name)}</td>
-                <td>${it.declaredQty} ${escapeHtml(it.unit)}</td>
-                <td><strong>${it.actualQty !== null ? `${it.actualQty} ${escapeHtml(it.unit)}` : 'Pending'}</strong></td>
-                <td>${formatMoney(it.finalRate ?? it.rateSnapshot)}</td>
-                <td>${it.scalePhotoUrl ? `<a href="${escapeHtml(it.scalePhotoUrl)}" target="_blank"><img src="${escapeHtml(it.scalePhotoUrl)}" class="scale-thumb" alt="Scale proof" /></a>` : '—'}</td>
-              </tr>`).join('')}
-          </tbody>
-        </table>
+        <div style="overflow-x:auto">
+          <table class="hk-table">
+            <thead><tr><th>Item</th><th>Est. Qty</th><th>Actual Weight</th><th>Rate (Locked)</th><th>Proof</th></tr></thead>
+            <tbody>
+              ${p.items.map((it) => `
+                <tr>
+                  <td>${escapeHtml(it.name)}</td>
+                  <td>${it.declaredQty} ${escapeHtml(it.unit)}</td>
+                  <td><strong>${it.actualQty !== null ? `${it.actualQty} ${escapeHtml(it.unit)}` : 'Pending'}</strong></td>
+                  <td>${formatMoney(it.finalRate ?? it.rateSnapshot)}</td>
+                  <td>${it.scalePhotoUrl ? `<a href="${escapeHtml(it.scalePhotoUrl)}" target="_blank"><img src="${escapeHtml(it.scalePhotoUrl)}" class="hk-scale-thumb" alt="Scale proof" /></a>` : '—'}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
 
         ${p.status === 'WEIGHING' ? `
-          <div class="verify-banner" style="margin-top:12px">
-            <strong>Live Digital Weights Ready!</strong> Check the actual quantities and scale proof above, then confirm to receive your instant payout &amp; invoice.
-            <div style="margin-top:8px">
-              <button type="button" class="btn btn-primary btn-sm btn-confirm-weight" data-pickup-id="${escapeHtml(p.id)}">✓ Confirm Weight &amp; Get Paid Instantly</button>
+          <div class="hk-warn">
+            <strong>Digital weights ready!</strong> Confirm below to generate your invoice and trigger instant payout.
+            <div style="margin-top:10px">
+              <button type="button" class="hk-btn-green btn-confirm-weight" data-pickup-id="${escapeHtml(p.id)}">Confirm Weight &amp; Get Paid</button>
             </div>
           </div>` : ''}
 
         ${p.invoice ? `
-          <div class="invoice-split-card">
-            <h4>Full-Split Invoice (${escapeHtml(p.invoice.invoiceNo)})</h4>
-            <div class="fee-row"><span>Gross Scrap Value</span><strong>${formatMoney(p.invoice.grossAmount)}</strong></div>
-            ${p.invoice.sparePartBonus > 0 ? `<div class="fee-row"><span>Spare-Part Bonus</span><strong style="color:#158a24">+ ${formatMoney(p.invoice.sparePartBonus)}</strong></div>` : ''}
-            ${p.invoice.couponDiscount > 0 ? `<div class="fee-row"><span>Coupon Bonus</span><strong style="color:#158a24">+ ${formatMoney(p.invoice.couponDiscount)}</strong></div>` : ''}
-            <div class="fee-row"><span>Platform Fee (Upfront)</span><strong>${p.invoice.platformFee > 0 ? '- ' + formatMoney(p.invoice.platformFee) : 'FREE'}</strong></div>
-            ${(p.invoice.deductions || []).map((d) => `<div class="fee-row"><span>${escapeHtml(d.reason)}</span><strong style="color:#b91c1c">- ${formatMoney(d.amount)}</strong></div>`).join('')}
-            <div class="fee-row total"><span>Net Paid (${escapeHtml(p.payoutMethod)})</span><span>${formatMoney(p.invoice.netPayout)}</span></div>
-            ${p.payout ? `<div class="rate-meta-line">UTR / Ref: <code>${escapeHtml(p.payout.utr)}</code> • Status: <strong>${escapeHtml(p.payout.status)}</strong></div>` : ''}
-            <div class="picker-actions-row">
-              <a href="/api/invoices/${encodeURIComponent(p.orderNo)}/print" target="_blank" class="btn btn-primary btn-sm">🖨 Print / Save PDF Invoice</a>
-              <a href="https://wa.me/?text=${waText}" target="_blank" class="btn btn-outline btn-sm">↗ Invite Neighbours (WhatsApp)</a>
+          <div class="hk-invoice-box">
+            <strong style="font-size:14px;color:var(--pk-forest)">Full-Split Invoice (${escapeHtml(p.invoice.invoiceNo)})</strong>
+            <div class="hk-summary-row" style="margin-top:8px"><span>Gross Scrap Value</span><strong>${formatMoney(p.invoice.grossAmount)}</strong></div>
+            ${p.invoice.sparePartBonus > 0 ? `<div class="hk-summary-row"><span>Spare-Part Bonus</span><strong style="color:var(--pk-green)">+ ${formatMoney(p.invoice.sparePartBonus)}</strong></div>` : ''}
+            ${p.invoice.couponDiscount > 0 ? `<div class="hk-summary-row"><span>Coupon Bonus</span><strong style="color:var(--pk-green)">+ ${formatMoney(p.invoice.couponDiscount)}</strong></div>` : ''}
+            <div class="hk-summary-row"><span>Platform Fee</span><strong>${p.invoice.platformFee > 0 ? '- ' + formatMoney(p.invoice.platformFee) : 'FREE'}</strong></div>
+            ${(p.invoice.deductions || []).map((d) => `<div class="hk-summary-row"><span>${escapeHtml(d.reason)}</span><strong style="color:#dc2626">- ${formatMoney(d.amount)}</strong></div>`).join('')}
+            <div class="hk-summary-row total"><span>Net Paid (${escapeHtml(p.payoutMethod)})</span><span>${formatMoney(p.invoice.netPayout)}</span></div>
+            ${p.payout ? `<div style="font-size:12px;color:var(--zinc-500);margin-top:6px">UTR / Ref: <code>${escapeHtml(p.payout.utr)}</code> · Status: <strong>${escapeHtml(p.payout.status)}</strong></div>` : ''}
+            <div class="hk-actions-row">
+              <a href="/api/invoices/${encodeURIComponent(p.orderNo)}/print" target="_blank" class="hk-btn-primary">Print / Save PDF Invoice</a>
+              <a href="https://wa.me/?text=${waText}" target="_blank" class="hk-btn-outline">Share on WhatsApp</a>
             </div>
           </div>` : ''}
 
-        <div class="picker-actions-row">
-          ${p.canCancelFree ? `<button type="button" class="btn btn-danger btn-sm btn-cancel-pickup" data-pickup-id="${escapeHtml(p.id)}">Cancel Free</button>` : ''}
-          ${p.canReschedule ? `<button type="button" class="btn btn-outline btn-sm btn-reschedule-pickup" data-pickup-id="${escapeHtml(p.id)}">Reschedule (${2 - p.rescheduleCount} left)</button>` : ''}
-          ${p.status === 'COMPLETED' && !p.review ? `<button type="button" class="btn btn-copper btn-sm btn-review-pickup" data-pickup-id="${escapeHtml(p.id)}">★ Rate Scrap Hero</button>` : ''}
-          ${p.review ? `<span class="freshness-chip">Rated ${p.review.rating}/5 ★</span>` : ''}
-          ${!['CANCELLED_BY_USER', 'DISPUTED'].includes(p.status) ? `<button type="button" class="btn btn-outline btn-sm btn-dispute-pickup" data-pickup-id="${escapeHtml(p.id)}">Raise Dispute</button>` : ''}
+        <div class="hk-actions-row">
+          ${p.canCancelFree ? `<button type="button" class="hk-btn-danger btn-cancel-pickup" data-pickup-id="${escapeHtml(p.id)}">Cancel Free</button>` : ''}
+          ${p.canReschedule ? `<button type="button" class="hk-pill hk-pill-sm btn-reschedule-pickup" data-pickup-id="${escapeHtml(p.id)}">Reschedule (${2 - p.rescheduleCount} left)</button>` : ''}
+          ${p.status === 'COMPLETED' && !p.review ? `<button type="button" class="hk-pill hk-pill-sm btn-review-pickup" data-pickup-id="${escapeHtml(p.id)}">★ Rate Scrap Hero</button>` : ''}
+          ${p.review ? `<span class="hk-status-badge">Rated ${p.review.rating}/5 ★</span>` : ''}
+          ${!['CANCELLED_BY_USER', 'DISPUTED'].includes(p.status) ? `<button type="button" class="hk-pill hk-pill-sm btn-dispute-pickup" data-pickup-id="${escapeHtml(p.id)}">Raise Dispute</button>` : ''}
         </div>
 
         ${p.events && p.events.length > 0 ? `
-          <details style="margin-top:14px">
-            <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--teal)">View Order Audit Timeline (${p.events.length} events)</summary>
-            <div class="timeline-list">
+          <details style="margin-top:16px">
+            <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--zinc-700)">Order Timeline (${p.events.length} events)</summary>
+            <div class="hk-timeline">
               ${p.events.map((e) => `
-                <div class="timeline-item">
-                  <strong>${escapeHtml(e.toLabel)}</strong> <span class="muted">(${escapeHtml(e.actorRole)})</span>
-                  <div>${escapeHtml(e.note || '')}</div>
-                  <div class="timeline-time">${new Date(e.createdAt).toLocaleString()}</div>
+                <div class="hk-timeline-item">
+                  <strong>${escapeHtml(e.toLabel)}</strong> <span style="color:var(--zinc-500)">(${escapeHtml(e.actorRole)})</span>
+                  <div style="color:var(--zinc-600)">${escapeHtml(e.note || '')}</div>
+                  <div style="font-size:11px;color:var(--zinc-400)">${new Date(e.createdAt).toLocaleString()}</div>
                 </div>`).join('')}
             </div>
           </details>` : ''}
@@ -819,32 +1060,29 @@
   }
 
   function renderTrackView() {
-    const listToShow = state.trackedPickups !== null ? state.trackedPickups : state.myPickups;
+    const list = state.trackedPickups !== null ? state.trackedPickups : state.myPickups;
     return `
-      <section class="section">
+      <section class="hk-section hk-section-muted">
         <div class="container">
-          <span class="eyebrow">Live Tracking &amp; Verification</span>
-          <h2>Track Your Scrap Pickup</h2>
-          <form id="track-form" class="filter-bar" style="max-width:680px">
-            <input type="text" id="track-code-input" placeholder="Booking code (e.g. PKP-1001, PKP-1002)" />
-            <input type="tel" id="track-phone-input" placeholder="Or mobile (+923001234567)" />
-            <button type="submit" class="btn btn-primary">Track</button>
-          </form>
-          <p class="rate-meta-line">Sample codes: <code>PKP-1001</code> (Completed + Invoice), <code>PKP-1002</code> (Assigned), <code>PKP-1003</code> (New)</p>
-
-          <div style="margin-top:20px">
-            ${
-              listToShow && listToShow.length > 0
-                ? listToShow.map((p) => renderPickupTrackerCard(p)).join('')
-                : `<div class="empty-box">${state.trackedPickups !== null ? 'No pickups matched your search.' : 'Enter a booking code above or log in to see your pickup history.'}</div>`
-            }
+          <div class="hk-section-head">
+            <span class="hk-pill">Live Tracking</span>
+            <h2 class="hk-section-title">Track your scrap pickup.</h2>
+            <p class="hk-section-desc">Enter your booking code (sample: <code>PKP-1001</code>, <code>PKP-1002</code>, <code>PKP-1003</code>) or mobile number.</p>
           </div>
+
+          <form id="track-form" class="hk-filter-row" style="max-width:720px;margin-bottom:28px">
+            <input type="text" id="track-code-input" class="hk-input" placeholder="Booking code (e.g. PKP-1001)" />
+            <input type="tel" id="track-phone-input" class="hk-input" placeholder="Or mobile (+923001234567)" />
+            <button type="submit" class="hk-btn-primary">Track Pickup</button>
+          </form>
+
+          ${list && list.length > 0 ? list.map((p) => renderPickupTrackerCard(p)).join('') : `<div class="hk-empty">No pickups to show yet. Enter a code above or sign in to view your orders.</div>`}
         </div>
       </section>
     `;
   }
 
-  // ===== View 6: Picker Portal ("Scrap Heroes") =====
+  // ===== View 6: Picker Portal =====
   async function loadPickerData() {
     if (!state.user || !['picker', 'admin'].includes(state.user.role)) {
       state.pickerOrders = [];
@@ -857,16 +1095,14 @@
   function renderPickerView() {
     if (!state.user || !['picker', 'admin'].includes(state.user.role)) {
       return `
-        <section class="section">
-          <div class="container narrow-box">
-            <div class="panel-card">
-              <span class="eyebrow">Scrap Hero Field Portal</span>
-              <h2>Picker Login Required</h2>
-              <p class="muted">Log in with a verified Picker or Admin account to manage assigned doorstep pickups, verify OTP/QR, upload digital scale photos, and record live weights.</p>
-              <button type="button" class="btn btn-primary" id="picker-open-login">Log In as Picker / Admin</button>
-              <div class="auth-demo-hint" style="margin-top:14px">
-                Demo Picker: <code>picker1@puranakart.pk</code> / <code>picker123</code>
-              </div>
+        <section class="hk-section hk-section-muted">
+          <div class="container hk-narrow">
+            <div class="hk-panel">
+              <span class="hk-pill">Scrap Hero Portal</span>
+              <h2 class="hk-section-title" style="font-size:26px">Picker Sign in Required</h2>
+              <p class="hk-section-desc" style="font-size:14.5px;margin-bottom:20px">Sign in with your verified Picker account to manage assigned visits, verify customer OTP/QR, and submit live digital weights.</p>
+              <button type="button" class="hk-btn-primary" id="picker-open-login">Sign in as Picker</button>
+              <div class="hk-demo-hint">Demo Picker: <code>picker1@puranakart.pk</code> / <code>picker123</code></div>
             </div>
           </div>
         </section>
@@ -874,59 +1110,59 @@
     }
 
     return `
-      <section class="section">
+      <section class="hk-section hk-section-muted">
         <div class="container">
-          <div class="section-head-row">
+          <div class="hk-section-head-row">
             <div>
-              <span class="eyebrow">Scrap Hero Portal • ${escapeHtml(state.user.name)}</span>
-              <h2>Assigned Pickups (${state.pickerOrders.length})</h2>
+              <span class="hk-pill">Scrap Hero Field Portal</span>
+              <h2 class="hk-section-title">Assigned Pickups (${state.pickerOrders.length})</h2>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" id="picker-refresh-btn">↻ Refresh</button>
+            <button type="button" class="hk-btn-outline" id="picker-refresh-btn">↻ Refresh</button>
           </div>
 
           ${
             state.pickerOrders.length === 0
-              ? '<div class="empty-box">No active pickups assigned to you right now.</div>'
+              ? '<div class="hk-empty">No active pickups assigned to you right now.</div>'
               : state.pickerOrders
                   .map(
                     (p) => `
-                  <div class="picker-card">
-                    <div class="track-head">
+                  <div class="hk-panel" style="margin-bottom:18px">
+                    <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px">
                       <div>
-                        <h3>${escapeHtml(p.orderNo)} — ${escapeHtml(p.sellerName)}</h3>
-                        <div class="muted">📞 ${escapeHtml(p.phone)} • ${escapeHtml(p.address)}, ${escapeHtml(p.city)} ${p.floor ? `(${escapeHtml(p.floor)})` : ''}</div>
-                        <div class="rate-meta-line">Slot: ${escapeHtml(p.slotDate)} • ${escapeHtml(p.slotWindow)} • Payout: ${escapeHtml(p.payoutMethod)}</div>
+                        <h3 style="font-size:17px;font-weight:700">${escapeHtml(p.orderNo)} — ${escapeHtml(p.sellerName)}</h3>
+                        <p style="font-size:13px;color:var(--zinc-500);margin:4px 0 0">${escapeHtml(p.phone)} · ${escapeHtml(p.address)}, ${escapeHtml(p.city)} ${p.floor ? `(${escapeHtml(p.floor)})` : ''}</p>
+                        <p style="font-size:12px;color:var(--zinc-400);margin:2px 0 0">${escapeHtml(p.slotDate)} · ${escapeHtml(p.slotWindow)} · ${escapeHtml(p.payoutMethod)}</p>
                       </div>
-                      <span class="status-badge">${escapeHtml(p.statusLabel)}</span>
+                      <span class="hk-status-badge">${escapeHtml(p.statusLabel)}</span>
                     </div>
 
-                    <div class="picker-actions-row">
-                      ${['ASSIGNED', 'CREATED'].includes(p.status) ? `<button type="button" class="btn btn-primary btn-sm btn-pk-status" data-id="${escapeHtml(p.id)}" data-status="PICKER_ON_THE_WAY">🚚 Start Trip (On the Way)</button>` : ''}
-                      ${p.status === 'PICKER_ON_THE_WAY' ? `<button type="button" class="btn btn-primary btn-sm btn-pk-status" data-id="${escapeHtml(p.id)}" data-status="ARRIVED">📍 Mark Arrived</button>` : ''}
+                    <div class="hk-actions-row">
+                      ${['ASSIGNED', 'CREATED'].includes(p.status) ? `<button type="button" class="hk-btn-primary btn-pk-status" data-id="${escapeHtml(p.id)}" data-status="PICKER_ON_THE_WAY">Start Trip (On the Way)</button>` : ''}
+                      ${p.status === 'PICKER_ON_THE_WAY' ? `<button type="button" class="hk-btn-primary btn-pk-status" data-id="${escapeHtml(p.id)}" data-status="ARRIVED">Mark Arrived</button>` : ''}
                     </div>
 
                     ${['ASSIGNED', 'PICKER_ON_THE_WAY', 'ARRIVED'].includes(p.status) ? `
-                      <form class="coupon-row form-pk-verify" data-id="${escapeHtml(p.id)}" style="margin-top:12px">
-                        <input type="text" name="otpOrQr" placeholder="Enter customer 4-digit OTP or QR token" required />
-                        <button type="submit" class="btn btn-copper btn-sm">Verify Doorstep OTP/QR</button>
+                      <form class="form-pk-verify" data-id="${escapeHtml(p.id)}" style="display:flex;gap:8px;margin-top:14px">
+                        <input type="text" name="otpOrQr" class="hk-input" style="flex:1" placeholder="Enter customer 4-digit OTP or QR token" required />
+                        <button type="submit" class="hk-btn-green">Verify OTP/QR</button>
                       </form>` : ''}
 
                     ${['VERIFIED', 'WEIGHING', 'ARRIVED'].includes(p.status) ? `
-                      <form class="form-pk-weigh" data-id="${escapeHtml(p.id)}" style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">
-                        <strong>Digital Scale Entry (Live Weighment)</strong>
+                      <form class="form-pk-weigh" data-id="${escapeHtml(p.id)}" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--zinc-100)">
+                        <strong style="font-size:13.5px">Live Digital Scale Entry</strong>
                         ${p.items.map((it) => `
-                          <div class="form-row-2" style="margin-top:8px;align-items:center">
+                          <div class="hk-form-row-2" style="margin-top:10px;align-items:center">
                             <span style="font-size:13px">${escapeHtml(it.name)} (est ${it.declaredQty} ${escapeHtml(it.unit)})</span>
-                            <div style="display:flex;gap:6px">
-                              <input type="number" step="0.1" min="0.1" name="qty_${it.itemId}" value="${it.actualQty ?? it.declaredQty}" required />
-                              ${state.blobConfigured ? `<input type="file" accept="image/*" name="photo_${it.itemId}" title="Scale photo proof" style="max-width:140px;font-size:11px" />` : ''}
+                            <div style="display:flex;gap:8px;align-items:center">
+                              <input type="number" step="0.1" min="0.1" name="qty_${it.itemId}" class="hk-input" style="width:100px" value="${it.actualQty ?? it.declaredQty}" required />
+                              ${state.blobConfigured ? `<input type="file" accept="image/*" name="photo_${it.itemId}" style="font-size:11px;max-width:150px" />` : ''}
                             </div>
                           </div>`).join('')}
-                        <div class="form-row-2" style="margin-top:10px">
-                          <label><span>Working Spare Bonus (Rs.)</span><input type="number" min="0" name="bonus" value="${p.sparePartBonus || 0}" /></label>
-                          <label><span>Moisture/Contamination Cut (Rs.)</span><input type="number" min="0" name="deduction" value="0" /></label>
+                        <div class="hk-form-row-2" style="margin-top:12px">
+                          <label class="hk-field"><span>Spare Bonus (Rs.)</span><input type="number" min="0" name="bonus" class="hk-input" value="${p.sparePartBonus || 0}" /></label>
+                          <label class="hk-field"><span>Moisture Cut (Rs.)</span><input type="number" min="0" name="deduction" class="hk-input" value="0" /></label>
                         </div>
-                        <button type="submit" class="btn btn-primary btn-sm" style="margin-top:10px">Submit Weights for Customer Confirmation</button>
+                        <button type="submit" class="hk-btn-primary" style="margin-top:12px">Submit Weights for Confirmation</button>
                       </form>` : ''}
                   </div>`
                   )
@@ -937,7 +1173,7 @@
     `;
   }
 
-  // ===== View 7: Admin Operations Hub =====
+  // ===== View 7: Admin Hub =====
   async function loadAdminData() {
     if (!state.user || state.user.role !== 'admin') return;
     const [statsRes, pkpRes, pickersRes, rfqRes, dispRes, auditRes, cpnRes] = await Promise.all([
@@ -962,16 +1198,14 @@
   function renderAdminView() {
     if (!state.user || state.user.role !== 'admin') {
       return `
-        <section class="section">
-          <div class="container narrow-box">
-            <div class="panel-card">
-              <span class="eyebrow">Operations Control Center</span>
-              <h2>Admin Login Required</h2>
-              <p class="muted">Sign in with your administrator email to manage pickups, assign Scrap Heroes, update live PKR rates, resolve disputes, and review B2B Factory RFQs.</p>
-              <button type="button" class="btn btn-primary" id="admin-open-login">Log In as Admin</button>
-              <div class="auth-demo-hint" style="margin-top:14px">
-                Demo Admin: <code>admin@puranakart.pk</code> / <code>admin123</code>
-              </div>
+        <section class="hk-section hk-section-muted">
+          <div class="container hk-narrow">
+            <div class="hk-panel">
+              <span class="hk-pill">Operations Control</span>
+              <h2 class="hk-section-title" style="font-size:26px">Admin Sign in Required</h2>
+              <p class="hk-section-desc" style="font-size:14.5px;margin-bottom:20px">Sign in with your admin email to assign pickers, publish PKR rates, resolve disputes &amp; manage B2B Factory RFQs.</p>
+              <button type="button" class="hk-btn-primary" id="admin-open-login">Sign in as Admin</button>
+              <div class="hk-demo-hint">Demo Admin: <code>admin@puranakart.pk</code> / <code>admin123</code></div>
             </div>
           </div>
         </section>
@@ -980,32 +1214,32 @@
 
     const s = state.adminStats || {};
     return `
-      <section class="section">
+      <section class="hk-section hk-section-muted">
         <div class="container">
-          <div class="section-head-row">
+          <div class="hk-section-head-row">
             <div>
-              <span class="eyebrow">puranaKart Ops Control • Neon Postgres</span>
-              <h2>Admin Dashboard</h2>
+              <span class="hk-pill">Admin Hub · Neon Postgres</span>
+              <h2 class="hk-section-title">Operations Dashboard</h2>
             </div>
-            <button type="button" class="btn btn-outline btn-sm" id="admin-refresh-btn">↻ Refresh</button>
+            <button type="button" class="hk-btn-outline" id="admin-refresh-btn">↻ Refresh</button>
           </div>
 
-          <div class="kpi-grid">
-            <div class="kpi-card"><span>Today's Orders</span><strong>${s.todayOrders ?? 0}</strong></div>
-            <div class="kpi-card"><span>Completion %</span><strong>${s.completionPct ?? 0}%</strong></div>
-            <div class="kpi-card"><span>SLA &gt;2h Alerts</span><strong style="color:${(s.slaOverdue || 0) > 0 ? '#b91c1c' : 'var(--teal)'}">${s.slaOverdue ?? 0}</strong></div>
-            <div class="kpi-card"><span>Total Paid (PKR)</span><strong>${formatMoney(s.totalPaidPkr)}</strong></div>
-            <div class="kpi-card"><span>Total KG Collected</span><strong>${Number(s.totalKgCollected || 0).toFixed(1)} kg</strong></div>
-            <div class="kpi-card"><span>Open Disputes</span><strong>${s.openDisputes ?? 0}</strong></div>
-            <div class="kpi-card"><span>Pending RFQs</span><strong>${s.pendingRfqs ?? 0}</strong></div>
-            <div class="kpi-card"><span>Online Pickers</span><strong>${s.onlinePickers ?? 0}</strong></div>
+          <div class="hk-kpi-grid">
+            <div class="hk-kpi-card"><span>Today's Orders</span><strong>${s.todayOrders ?? 0}</strong></div>
+            <div class="hk-kpi-card"><span>Completion %</span><strong>${s.completionPct ?? 0}%</strong></div>
+            <div class="hk-kpi-card"><span>SLA &gt;2h Alerts</span><strong style="color:${(s.slaOverdue || 0) > 0 ? '#dc2626' : 'var(--zinc-900)'}">${s.slaOverdue ?? 0}</strong></div>
+            <div class="hk-kpi-card"><span>Total Paid (PKR)</span><strong>${formatMoney(s.totalPaidPkr)}</strong></div>
+            <div class="hk-kpi-card"><span>KG Collected</span><strong>${Number(s.totalKgCollected || 0).toFixed(1)} kg</strong></div>
+            <div class="hk-kpi-card"><span>Open Disputes</span><strong>${s.openDisputes ?? 0}</strong></div>
+            <div class="hk-kpi-card"><span>Pending RFQs</span><strong>${s.pendingRfqs ?? 0}</strong></div>
+            <div class="hk-kpi-card"><span>Online Pickers</span><strong>${s.onlinePickers ?? 0}</strong></div>
           </div>
 
-          <div class="category-tabs" style="margin-top:20px">
-            ${['pickups', 'rfqs', 'rates', 'coupons', 'disputes', 'audit'].map((t) => `<button type="button" class="cat-tab ${state.adminTab === t ? 'active' : ''}" data-admin-tab="${t}">${t.toUpperCase()}</button>`).join('')}
+          <div class="hk-cat-strip" style="margin-top:24px">
+            ${['pickups', 'rfqs', 'rates', 'coupons', 'disputes', 'audit'].map((t) => `<button type="button" class="hk-pill hk-pill-sm ${state.adminTab === t ? 'is-active' : ''}" data-admin-tab="${t}">${t.toUpperCase()}</button>`).join('')}
           </div>
 
-          <div class="panel-card" style="margin-top:14px;overflow-x:auto">
+          <div class="hk-panel" style="overflow-x:auto">
             ${renderAdminTabContent()}
           </div>
         </div>
@@ -1016,23 +1250,23 @@
   function renderAdminTabContent() {
     if (state.adminTab === 'pickups') {
       return `
-        <table class="data-table">
-          <thead><tr><th>Order</th><th>Seller</th><th>City &amp; Slot</th><th>Status</th><th>Assign Scrap Hero</th><th>Invoice / Actions</th></tr></thead>
+        <table class="hk-table">
+          <thead><tr><th>Order</th><th>Seller</th><th>City &amp; Slot</th><th>Status</th><th>Assign Picker</th><th>Invoice</th></tr></thead>
           <tbody>
             ${state.adminPickups.map((p) => `
               <tr>
-                <td><strong>${escapeHtml(p.orderNo)}</strong>${p.slaOverdue ? '<br/><span class="sla-badge">SLA &gt; 2h</span>' : ''}</td>
-                <td>${escapeHtml(p.sellerName)}<br/><span class="muted">${escapeHtml(p.phone)}</span></td>
-                <td>${escapeHtml(p.city)}<br/><span class="muted">${escapeHtml(p.slotDate)}</span></td>
-                <td><span class="status-badge">${escapeHtml(p.statusLabel)}</span></td>
+                <td><strong>${escapeHtml(p.orderNo)}</strong>${p.slaOverdue ? '<br/><span class="hk-sla-badge">SLA &gt; 2h</span>' : ''}</td>
+                <td>${escapeHtml(p.sellerName)}<br/><span style="font-size:12px;color:var(--zinc-500)">${escapeHtml(p.phone)}</span></td>
+                <td>${escapeHtml(p.city)}<br/><span style="font-size:12px;color:var(--zinc-500)">${escapeHtml(p.slotDate)}</span></td>
+                <td><span class="hk-status-badge">${escapeHtml(p.statusLabel)}</span></td>
                 <td>
-                  <select class="admin-assign-select" data-pickup-id="${escapeHtml(p.id)}">
+                  <select class="hk-select admin-assign-select" data-pickup-id="${escapeHtml(p.id)}" style="height:34px;font-size:12px">
                     <option value="">-- Assign --</option>
-                    ${state.adminPickers.map((pk) => `<option value="${escapeHtml(pk.id)}" ${p.assignedPickerId === pk.id ? 'selected' : ''}>${escapeHtml(pk.name)} (${escapeHtml(pk.city)})</option>`).join('')}
+                    ${state.adminPickers.map((pk) => `<option value="${escapeHtml(pk.id)}" ${p.assignedPickerId === pk.id ? 'selected' : ''}>${escapeHtml(pk.name)}</option>`).join('')}
                   </select>
                 </td>
                 <td>
-                  ${p.invoice ? `<a href="/api/invoices/${encodeURIComponent(p.orderNo)}/print" target="_blank" class="link-teal">PDF (${formatMoney(p.invoice.netPayout)})</a>` : `<button type="button" class="btn btn-outline btn-sm btn-admin-complete" data-id="${escapeHtml(p.id)}">Mark Paid</button>`}
+                  ${p.invoice ? `<a href="/api/invoices/${encodeURIComponent(p.orderNo)}/print" target="_blank" style="color:var(--pk-green);font-weight:600">PDF (${formatMoney(p.invoice.netPayout)})</a>` : `<button type="button" class="hk-pill hk-pill-sm btn-admin-complete" data-id="${escapeHtml(p.id)}">Mark Paid</button>`}
                 </td>
               </tr>`).join('')}
           </tbody>
@@ -1041,17 +1275,17 @@
 
     if (state.adminTab === 'rfqs') {
       return `
-        <table class="data-table">
-          <thead><tr><th>RFQ</th><th>Company</th><th>Part Requested</th><th>Qty</th><th>Status</th></tr></thead>
+        <table class="hk-table">
+          <thead><tr><th>RFQ</th><th>Company</th><th>Part</th><th>Qty</th><th>Status</th></tr></thead>
           <tbody>
             ${state.adminRfqs.map((r) => `
               <tr>
                 <td><strong>${escapeHtml(r.rfqCode)}</strong></td>
-                <td>${escapeHtml(r.companyName)}<br/><span class="muted">${escapeHtml(r.contactPerson)} • ${escapeHtml(r.phone)}</span></td>
+                <td>${escapeHtml(r.companyName)}<br/><span style="font-size:12px;color:var(--zinc-500)">${escapeHtml(r.phone)}</span></td>
                 <td>${escapeHtml(r.partTitle)}</td>
                 <td>${r.requestedQty} ${escapeHtml(r.unit)}</td>
                 <td>
-                  <select class="admin-rfq-status" data-id="${escapeHtml(r.id)}">
+                  <select class="hk-select admin-rfq-status" data-id="${escapeHtml(r.id)}" style="height:34px;font-size:12px">
                     ${['Under Review', 'Quoted', 'Approved & Dispatched', 'Rejected'].map((st) => `<option value="${st}" ${r.status === st ? 'selected' : ''}>${st}</option>`).join('')}
                   </select>
                 </td>
@@ -1062,7 +1296,7 @@
 
     if (state.adminTab === 'rates') {
       return `
-        <table class="data-table">
+        <table class="hk-table">
           <thead><tr><th>Item</th><th>Category</th><th>Unit</th><th>Live Rate (Rs.)</th><th>Updated</th><th>Action</th></tr></thead>
           <tbody>
             ${state.rates.map((r) => `
@@ -1070,9 +1304,9 @@
                 <td><strong>${escapeHtml(r.name)}</strong></td>
                 <td>${escapeHtml(r.category)}</td>
                 <td>${escapeHtml(r.unit)}</td>
-                <td><input type="number" min="1" value="${r.currentRate}" class="admin-rate-input" data-id="${escapeHtml(r.id)}" style="width:90px" /></td>
-                <td class="muted">${escapeHtml(r.updatedAgo || 'Today')}</td>
-                <td><button type="button" class="btn btn-primary btn-sm btn-save-rate" data-id="${escapeHtml(r.id)}">Publish</button></td>
+                <td><input type="number" min="1" value="${r.currentRate}" class="hk-input admin-rate-input" data-id="${escapeHtml(r.id)}" style="width:92px;height:34px" /></td>
+                <td style="font-size:12px;color:var(--zinc-500)">${escapeHtml(r.updatedAgo || 'Today')}</td>
+                <td><button type="button" class="hk-btn-primary btn-save-rate" data-id="${escapeHtml(r.id)}" style="min-height:32px;padding:4px 12px;font-size:12px">Publish</button></td>
               </tr>`).join('')}
           </tbody>
         </table>`;
@@ -1080,14 +1314,14 @@
 
     if (state.adminTab === 'coupons') {
       return `
-        <form id="admin-coupon-form" class="form-row-2" style="margin-bottom:14px">
-          <input type="text" id="ac-code" placeholder="CODE (e.g. EID200)" required />
-          <select id="ac-type"><option value="flat">Flat (Rs.)</option><option value="percent">Percent (%)</option></select>
-          <input type="number" id="ac-val" placeholder="Value" min="1" required />
-          <input type="number" id="ac-min" placeholder="Min order (Rs.)" min="0" value="500" />
-          <button type="submit" class="btn btn-primary btn-sm">Add / Update Coupon</button>
+        <form id="admin-coupon-form" class="hk-filter-row" style="margin-bottom:18px">
+          <input type="text" id="ac-code" class="hk-input" placeholder="CODE (e.g. EID200)" required style="max-width:160px" />
+          <select id="ac-type" class="hk-select"><option value="flat">Flat (Rs.)</option><option value="percent">Percent (%)</option></select>
+          <input type="number" id="ac-val" class="hk-input" placeholder="Value" min="1" required style="max-width:110px" />
+          <input type="number" id="ac-min" class="hk-input" placeholder="Min order" min="0" value="500" style="max-width:120px" />
+          <button type="submit" class="hk-btn-primary">Save Coupon</button>
         </form>
-        <table class="data-table">
+        <table class="hk-table">
           <thead><tr><th>Code</th><th>Type</th><th>Value</th><th>Min Order</th><th>Used</th></tr></thead>
           <tbody>
             ${state.adminCoupons.map((c) => `<tr><td><strong>${escapeHtml(c.code)}</strong></td><td>${escapeHtml(c.type)}</td><td>${c.value}</td><td>${formatMoney(c.min_order)}</td><td>${c.used_count || 0}</td></tr>`).join('')}
@@ -1097,28 +1331,28 @@
 
     if (state.adminTab === 'disputes') {
       return state.adminDisputes.length === 0
-        ? '<p class="muted">No disputes raised yet.</p>'
-        : `<table class="data-table">
+        ? '<div class="hk-empty">No disputes raised yet.</div>'
+        : `<table class="hk-table">
             <thead><tr><th>Order</th><th>Reason</th><th>Status</th><th>Resolve</th></tr></thead>
             <tbody>
               ${state.adminDisputes.map((d) => `
                 <tr>
-                  <td><strong>${escapeHtml(d.order_no)}</strong><br/><span class="muted">${escapeHtml(d.seller_name)}</span></td>
+                  <td><strong>${escapeHtml(d.order_no)}</strong></td>
                   <td>${escapeHtml(d.reason)}</td>
-                  <td><span class="status-badge">${escapeHtml(d.status)}</span></td>
-                  <td>${d.status === 'OPEN' ? `<button type="button" class="btn btn-primary btn-sm btn-resolve-dispute" data-id="${d.id}">Resolve &amp; Credit Rs. 50</button>` : escapeHtml(d.resolution)}</td>
+                  <td><span class="hk-status-badge">${escapeHtml(d.status)}</span></td>
+                  <td>${d.status === 'OPEN' ? `<button type="button" class="hk-btn-green btn-resolve-dispute" data-id="${d.id}" style="min-height:32px;padding:4px 12px;font-size:12px">Resolve + Rs. 50</button>` : escapeHtml(d.resolution)}</td>
                 </tr>`).join('')}
             </tbody>
           </table>`;
     }
 
     return `
-      <table class="data-table">
+      <table class="hk-table">
         <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Entity</th></tr></thead>
         <tbody>
           ${state.adminAuditLogs.map((a) => `
             <tr>
-              <td class="muted">${new Date(a.created_at).toLocaleString()}</td>
+              <td style="font-size:12px;color:var(--zinc-500)">${new Date(a.created_at).toLocaleString()}</td>
               <td>${escapeHtml(a.actor_email || 'system')}</td>
               <td><strong>${escapeHtml(a.action)}</strong></td>
               <td>${escapeHtml(a.entity_type)} #${escapeHtml(a.entity_id || '')}</td>
@@ -1127,7 +1361,188 @@
       </table>`;
   }
 
+  // ===== Home Keepr Animations (Marquees, 3D Ring, Scroll Reveal, FAQ) =====
+  function initMarquee(viewportId, trackId, speedPx = 50) {
+    const viewport = document.getElementById(viewportId);
+    const track = document.getElementById(trackId);
+    if (!viewport || !track) return;
+
+    const originals = Array.from(track.children);
+    const origCount = originals.length;
+    if (!origCount) return;
+
+    originals.forEach((item) => {
+      const clone = item.cloneNode(true);
+      clone.setAttribute('aria-hidden', 'true');
+      track.appendChild(clone);
+    });
+
+    let loopWidth = 0;
+    const measure = () => {
+      const firstClone = track.children[origCount];
+      if (firstClone && track.children[0]) {
+        loopWidth = firstClone.offsetLeft - track.children[0].offsetLeft;
+      }
+    };
+    measure();
+    window.addEventListener('resize', measure);
+
+    let offset = 0;
+    let paused = false;
+    let lastT = performance.now();
+    let rafId = null;
+
+    const onEnter = () => { paused = true; };
+    const onLeave = () => { paused = false; lastT = performance.now(); };
+    viewport.addEventListener('mouseenter', onEnter);
+    viewport.addEventListener('mouseleave', onLeave);
+
+    function step(now) {
+      const dt = Math.min((now - lastT) / 1000, 0.1);
+      lastT = now;
+      if (!loopWidth) measure();
+      if (!paused && loopWidth > 0) {
+        offset = (offset + speedPx * dt) % loopWidth;
+        track.style.transform = `translate3d(${(-offset).toFixed(2)}px, 0, 0)`;
+      }
+      rafId = requestAnimationFrame(step);
+    }
+    rafId = requestAnimationFrame(step);
+
+    animCleanups.push(() => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', measure);
+      viewport.removeEventListener('mouseenter', onEnter);
+      viewport.removeEventListener('mouseleave', onLeave);
+    });
+  }
+
+  function init3DRingShowcase() {
+    const stage = document.getElementById('how-it-works');
+    const ringEl = document.getElementById('hkRing');
+    if (!stage || !ringEl || state.rates.length === 0) return;
+
+    const N = 37;
+    const R = 891;
+    const STEP = 360 / N;
+    const CULL = 42;
+    const SPEED = 1.9;
+    const cards = [];
+
+    for (let i = 0; i < N; i++) {
+      const item = state.rates[i % state.rates.length];
+      const card = document.createElement('div');
+      card.className = 'hk-ring-card';
+      card.title = item.name;
+      card.innerHTML = `
+        <div class="hk-ring-card-icon">${window.ReValoraIcons.getItemIcon(item.iconKey)}</div>
+        <div class="hk-ring-card-title">${escapeHtml(item.name)}</div>
+        <div class="hk-ring-card-price">${formatMoney(item.effectiveRate || item.currentRate)}/${escapeHtml(item.unit)}</div>
+      `;
+      card.addEventListener('click', () => {
+        addToCart(item);
+        navigate('pickup');
+      });
+      ringEl.appendChild(card);
+      cards.push(card);
+    }
+
+    let phase = -2;
+    function placeCards() {
+      for (let i = 0; i < N; i++) {
+        const a = ((i * STEP + phase) % 360 + 540) % 360 - 180;
+        const card = cards[i];
+        if (Math.abs(a) > CULL) {
+          card.style.visibility = 'hidden';
+          continue;
+        }
+        card.style.visibility = 'visible';
+        const r = (a * Math.PI) / 180;
+        const c = Math.cos(r);
+        const x = R * Math.sin(r);
+        const z = R * (1 - c);
+        const b = Math.min(1.06, 0.88 + 0.35 * (1 / c - 1));
+        card.style.transform = `translate3d(${x.toFixed(2)}px, 0px, ${z.toFixed(2)}px) rotateY(${(-a).toFixed(3)}deg)`;
+        card.style.filter = `brightness(${b.toFixed(3)})`;
+      }
+    }
+
+    function updateScale() {
+      const vw = stage.clientWidth || window.innerWidth;
+      if (vw <= 700) {
+        stage.style.removeProperty('--hk-k');
+        stage.style.removeProperty('--hk-fill');
+      } else {
+        const k = Math.min(vw / 1172, Math.max(window.innerHeight, 620) / 560);
+        stage.style.setProperty('--hk-k', Math.min(k, 1.2).toFixed(5));
+        stage.style.setProperty('--hk-fill', '0px');
+      }
+      placeCards();
+    }
+
+    updateScale();
+    window.addEventListener('resize', updateScale);
+
+    let rafId = null;
+    let lastT = performance.now();
+    function loop(now) {
+      const dt = Math.min((now - lastT) / 1000, 0.1);
+      lastT = now;
+      phase -= SPEED * dt;
+      placeCards();
+      rafId = requestAnimationFrame(loop);
+    }
+    rafId = requestAnimationFrame(loop);
+
+    animCleanups.push(() => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateScale);
+    });
+  }
+
+  function initScrollReveals() {
+    const els = root.querySelectorAll('.hk-reveal');
+    if (!els.length) return;
+    if (!('IntersectionObserver' in window)) {
+      els.forEach((el) => el.classList.add('is-visible'));
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((e) => {
+          if (e.isIntersecting) {
+            e.target.classList.add('is-visible');
+            io.unobserve(e.target);
+          }
+        });
+      },
+      { threshold: 0.08 }
+    );
+    els.forEach((el) => io.observe(el));
+    animCleanups.push(() => io.disconnect());
+  }
+
+  function initHomeInteractions() {
+    initMarquee('featuredViewport', 'featuredTrack', 50);
+    initMarquee('reviewsViewport', 'reviewsTrack', 40);
+    init3DRingShowcase();
+    initScrollReveals();
+
+    const faqItems = root.querySelectorAll('.faq-item');
+    faqItems.forEach((item) => {
+      const btn = item.querySelector('.faq-button');
+      if (btn) {
+        btn.addEventListener('click', () => {
+          const isActive = item.classList.contains('active');
+          faqItems.forEach((i) => i.classList.remove('active'));
+          if (!isActive) item.classList.add('active');
+        });
+      }
+    });
+  }
+
   function render() {
+    cleanupAnimations();
     if (state.view === 'home') root.innerHTML = renderHome();
     else if (state.view === 'rates') root.innerHTML = renderRatesView();
     else if (state.view === 'pickup') root.innerHTML = renderPickupView();
@@ -1136,7 +1551,9 @@
     else if (state.view === 'picker') root.innerHTML = renderPickerView();
     else if (state.view === 'admin') root.innerHTML = renderAdminView();
     else root.innerHTML = renderHome();
+
     bindViewEvents();
+    if (state.view === 'home') initHomeInteractions();
   }
 
   function bindViewEvents() {
@@ -1154,15 +1571,7 @@
       });
     });
 
-    const heroForm = document.getElementById('hero-quick-form');
-    if (heroForm) {
-      heroForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        state.quickPhone = document.getElementById('hero-phone-input').value.trim();
-        navigate('pickup');
-      });
-    }
-
+    // Rates filters
     const ratesCity = document.getElementById('rates-city-select');
     if (ratesCity) {
       ratesCity.addEventListener('change', async () => {
@@ -1187,7 +1596,7 @@
       });
     });
 
-    // Pickup view bindings
+    // Pickup view
     root.querySelectorAll('.cart-qty-input').forEach((inp) => {
       inp.addEventListener('change', () => {
         const idx = Number(inp.dataset.cartIdx);
@@ -1250,7 +1659,7 @@
       pickupForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (state.cart.length === 0) {
-          showToast('Please add at least one scrap item to your basket first.');
+          showToast('Please add at least one scrap item to your bag first.');
           return;
         }
         try {
@@ -1305,7 +1714,7 @@
       });
     }
 
-    // Factories bindings
+    // Factories filters & RFQ
     const spGrade = document.getElementById('spare-grade-select');
     if (spGrade) {
       spGrade.addEventListener('change', async () => {
@@ -1327,14 +1736,14 @@
         const part = state.spareParts.find((p) => p.id === btn.dataset.partId);
         if (!part) return;
         document.getElementById('rfq-part-id').value = part.id;
-        document.getElementById('rfq-part-banner').innerHTML = `<strong>${escapeHtml(part.title)}</strong> (${escapeHtml(part.grade)} • ${formatMoney(part.pricePerUnit)}/${escapeHtml(part.unit)})`;
+        document.getElementById('rfq-part-banner').innerHTML = `<strong>${escapeHtml(part.title)}</strong><br/><span style="font-size:12px;color:var(--zinc-500)">${escapeHtml(part.grade)} · ${formatMoney(part.pricePerUnit)}/${escapeHtml(part.unit)}</span>`;
         document.getElementById('rfq-qty').value = part.minOrderQty;
         document.getElementById('rfq-target-price').value = part.pricePerUnit;
         document.getElementById('rfq-modal').classList.remove('hidden');
       });
     });
 
-    // Track bindings
+    // Track
     const trackForm = document.getElementById('track-form');
     if (trackForm) {
       trackForm.addEventListener('submit', async (e) => {
@@ -1359,12 +1768,8 @@
     }
 
     const refreshTracked = async (updated) => {
-      if (state.trackedPickups) {
-        state.trackedPickups = state.trackedPickups.map((p) => (p.id === updated.id ? updated : p));
-      }
-      if (state.myPickups) {
-        state.myPickups = state.myPickups.map((p) => (p.id === updated.id ? updated : p));
-      }
+      if (state.trackedPickups) state.trackedPickups = state.trackedPickups.map((p) => (p.id === updated.id ? updated : p));
+      if (state.myPickups) state.myPickups = state.myPickups.map((p) => (p.id === updated.id ? updated : p));
       if (state.token) {
         try {
           const me = await api('/api/auth/me');
@@ -1386,7 +1791,6 @@
         }
       });
     });
-
     root.querySelectorAll('.btn-cancel-pickup').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const reason = prompt('Reason for cancellation (optional):', 'Plans changed');
@@ -1400,10 +1804,9 @@
         }
       });
     });
-
     root.querySelectorAll('.btn-reschedule-pickup').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const newDate = prompt('Enter new date (YYYY-MM-DD):', new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10));
+        const newDate = prompt('New date (YYYY-MM-DD):', new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10));
         if (!newDate) return;
         try {
           const res = await api(`/api/pickups/${btn.dataset.pickupId}/reschedule`, { method: 'POST', body: { slotDate: newDate } });
@@ -1414,29 +1817,27 @@
         }
       });
     });
-
     root.querySelectorAll('.btn-review-pickup').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const rating = Number(prompt('Rate your Scrap Hero (1-5 stars):', '5'));
+        const rating = Number(prompt('Rate your Scrap Hero (1-5):', '5'));
         if (!rating) return;
-        const comment = prompt('Short feedback (optional):', 'Accurate digital weighing & polite crew!') || '';
+        const comment = prompt('Short feedback (optional):', 'Accurate digital weighing!') || '';
         try {
           const res = await api(`/api/pickups/${btn.dataset.pickupId}/review`, { method: 'POST', body: { rating, comment } });
-          showToast('Thank you for your review!');
+          showToast('Thank you for your rating!');
           await refreshTracked(res.pickup);
         } catch (err) {
           showToast(err.message);
         }
       });
     });
-
     root.querySelectorAll('.btn-dispute-pickup').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        const reason = prompt('Describe the issue with weight/rate/pickup:');
+        const reason = prompt('Describe the issue with weight, rate or visit:');
         if (!reason) return;
         try {
           const res = await api(`/api/pickups/${btn.dataset.pickupId}/dispute`, { method: 'POST', body: { reason } });
-          showToast('Dispute logged — support team will review shortly.');
+          showToast('Dispute logged — team will review shortly.');
           await refreshTracked(res.pickup);
         } catch (err) {
           showToast(err.message);
@@ -1444,7 +1845,7 @@
       });
     });
 
-    // Picker bindings
+    // Picker
     const pkLogin = document.getElementById('picker-open-login');
     if (pkLogin) pkLogin.addEventListener('click', () => openAuthModal('login'));
     const pkRefresh = document.getElementById('picker-refresh-btn');
@@ -1462,7 +1863,6 @@
         }
       });
     });
-
     root.querySelectorAll('.form-pk-verify').forEach((form) => {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1470,7 +1870,7 @@
         const payload = val.toUpperCase().startsWith('PKQ-') ? { qrToken: val } : { otpCode: val };
         try {
           await api(`/api/picker/orders/${form.dataset.id}/verify`, { method: 'POST', body: payload });
-          showToast('Doorstep OTP/QR verified! You may now weigh items.');
+          showToast('Doorstep OTP/QR verified!');
           await loadPickerData();
           render();
         } catch (err) {
@@ -1478,7 +1878,6 @@
         }
       });
     });
-
     root.querySelectorAll('.form-pk-weigh').forEach((form) => {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1491,19 +1890,19 @@
             let scalePhotoUrl = null;
             const fileInp = form.querySelector(`[name="photo_${it.itemId}"]`);
             if (fileInp && fileInp.files && fileInp.files[0]) {
-              showToast(`Uploading scale photo for ${it.name}...`);
+              showToast(`Uploading photo for ${it.name}...`);
               scalePhotoUrl = await uploadPhotoFile(fileInp.files[0], 'scale-photos');
             }
             weights.push({ itemId: it.itemId, actualQty: qty, scalePhotoUrl });
           }
           const bonus = Number(form.querySelector('[name="bonus"]').value || 0);
           const dedAmt = Number(form.querySelector('[name="deduction"]').value || 0);
-          const deductions = dedAmt > 0 ? [{ reason: 'Moisture / contamination deduction', amount: dedAmt }] : [];
+          const deductions = dedAmt > 0 ? [{ reason: 'Moisture / contamination cut', amount: dedAmt }] : [];
           await api(`/api/picker/orders/${order.id}/weigh`, {
             method: 'POST',
             body: { weights, sparePartBonus: bonus, deductions },
           });
-          showToast('Digital weights submitted! Waiting for customer confirmation.');
+          showToast('Weights submitted for customer confirmation!');
           await loadPickerData();
           render();
         } catch (err) {
@@ -1512,7 +1911,7 @@
       });
     });
 
-    // Admin bindings
+    // Admin
     const admLogin = document.getElementById('admin-open-login');
     if (admLogin) admLogin.addEventListener('click', () => openAuthModal('login'));
     const admRefresh = document.getElementById('admin-refresh-btn');
@@ -1524,7 +1923,6 @@
         render();
       });
     });
-
     root.querySelectorAll('.admin-assign-select').forEach((sel) => {
       sel.addEventListener('change', async () => {
         if (!sel.value) return;
@@ -1538,12 +1936,11 @@
         }
       });
     });
-
     root.querySelectorAll('.btn-admin-complete').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
           await api(`/api/pickups/${btn.dataset.id}`, { method: 'PATCH', body: { status: 'COMPLETED' } });
-          showToast('Pickup completed & full-split invoice generated!');
+          showToast('Marked completed & invoice issued!');
           await loadAdminData();
           render();
         } catch (err) {
@@ -1551,7 +1948,6 @@
         }
       });
     });
-
     root.querySelectorAll('.admin-rfq-status').forEach((sel) => {
       sel.addEventListener('change', async () => {
         try {
@@ -1564,7 +1960,6 @@
         }
       });
     });
-
     root.querySelectorAll('.btn-save-rate').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const inp = root.querySelector(`.admin-rate-input[data-id="${btn.dataset.id}"]`);
@@ -1578,7 +1973,6 @@
         }
       });
     });
-
     const acForm = document.getElementById('admin-coupon-form');
     if (acForm) {
       acForm.addEventListener('submit', async (e) => {
@@ -1601,7 +1995,6 @@
         }
       });
     }
-
     root.querySelectorAll('.btn-resolve-dispute').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
@@ -1620,36 +2013,26 @@
   }
 
   // ===== Global Listeners =====
-  document.getElementById('header-cart-btn').addEventListener('click', () => navigate('pickup'));
-  document.getElementById('mobile-menu-btn').addEventListener('click', () => {
-    document.getElementById('main-nav').classList.toggle('open');
-  });
-  document.getElementById('float-share-btn').addEventListener('click', () => {
-    const txt = encodeURIComponent('Check out puranaKart — fair PKR scrap rates, digital weighing & instant JazzCash/Easypaisa payouts!');
-    window.open(`https://wa.me/?text=${txt}`, '_blank');
-  });
-
-  document.querySelectorAll('.site-header [data-nav], .site-footer [data-nav], .floating-dock [data-nav]').forEach((el) => {
+  document.querySelectorAll('.hk-header [data-nav], .hk-footer [data-nav]').forEach((el) => {
     el.addEventListener('click', (e) => {
       e.preventDefault();
       navigate(el.dataset.nav);
     });
   });
 
-  // Auth modal listeners
-  document.getElementById('header-auth-btn').addEventListener('click', () => {
-    if (state.user) {
-      if (confirm(`Logged in as ${state.user.email} (${state.user.role}). Do you want to log out?`)) {
-        saveAuth('', null);
-        showToast('Logged out successfully.');
-        render();
-      }
-    } else {
-      openAuthModal('login');
-    }
-  });
+  const faqLink = document.getElementById('menu-faq-link');
+  if (faqLink) {
+    faqLink.addEventListener('click', async () => {
+      closeMoreMenu();
+      if (state.view !== 'home') await navigate('home');
+      const el = document.getElementById('faqs');
+      if (el) el.scrollIntoView({ behavior: 'smooth' });
+    });
+  }
+
+  // Auth modal wiring
   document.getElementById('auth-modal-close').addEventListener('click', closeAuthModal);
-  document.querySelectorAll('.auth-tab').forEach((btn) => {
+  document.querySelectorAll('.hk-auth-tab').forEach((btn) => {
     btn.addEventListener('click', () => switchAuthTab(btn.dataset.authTab));
   });
   document.getElementById('verify-back-btn').addEventListener('click', () => switchAuthTab('signup'));
@@ -1694,8 +2077,8 @@
       state.pendingSignupEmail = email;
       const banner = document.getElementById('verify-email-banner');
       banner.innerHTML = res.demoVerificationCode
-        ? `<strong>Verification Code Sent (Demo Mode):</strong><br/>No email provider key is set yet, so use code: <strong style="font-size:16px;font-family:monospace">${escapeHtml(res.demoVerificationCode)}</strong><br/><span style="font-size:11px">Add <code>RESEND_API_KEY</code> in Vercel for live inbox delivery.</span>`
-        : `We sent a 6-digit verification code to <strong>${escapeHtml(email)}</strong>. Please check your inbox (expires in 10 minutes).`;
+        ? `<strong>Verification Code (Demo Mode):</strong> <code style="font-size:16px">${escapeHtml(res.demoVerificationCode)}</code><br/><span style="font-size:11px">Add RESEND_API_KEY in Vercel for live email delivery.</span>`
+        : `We sent a 6-digit code to <strong>${escapeHtml(email)}</strong>. Expires in 10 minutes.`;
       switchAuthTab('verify');
     } catch (err) {
       showToast(err.message);
@@ -1715,14 +2098,14 @@
       });
       saveAuth(res.token, res.user);
       closeAuthModal();
-      showToast('Email verified! Account created successfully.');
+      showToast('Email verified! Account created.');
       render();
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  // RFQ modal listeners
+  // RFQ modal wiring
   document.getElementById('rfq-modal-close').addEventListener('click', () => document.getElementById('rfq-modal').classList.add('hidden'));
   document.getElementById('rfq-cancel-btn').addEventListener('click', () => document.getElementById('rfq-modal').classList.add('hidden'));
   document.getElementById('rfq-form').addEventListener('submit', async (e) => {
@@ -1744,13 +2127,13 @@
         },
       });
       document.getElementById('rfq-modal').classList.add('hidden');
-      showToast(`Factory RFQ ${res.rfq.rfqCode} submitted successfully!`);
+      showToast(`Factory RFQ ${res.rfq.rfqCode} submitted!`);
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  // Boot app
+  // Boot
   (async function init() {
     updateCartBadge();
     await loadHealthAndSession();

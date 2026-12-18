@@ -3,40 +3,88 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>puranaKart Pakistan — Fair Scrap Prices | Digital Weighing | Factory Spares</title>
+  <title>puranaKart — Fair PKR Scrap Prices &amp; Tested Factory Spares</title>
+  <meta name="description" content="Fair PKR scrap prices, calibrated digital weighing, instant JazzCash/Easypaisa payouts & tested Grade A/B/C spare parts for factories across Pakistan." />
+  <link rel="icon" type="image/png" href="/assets/puranakart-logo-clean.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="icon" type="image/jpeg" href="/assets/puranakart-logo.jpg" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/css/styles.css" />
 </head>
 <body>
-  <!-- Sticky Top Navigation -->
-  <header class="site-header">
-    <div class="container header-inner">
-      <a href="#home" class="brand" data-nav="home" aria-label="puranaKart Home">
-        <span class="brand-logo-wrap">
-          <img src="/assets/puranakart-logo.jpg" alt="puranaKart — Recycle • Reuse • Renew" class="brand-logo-img" />
-        </span>
+  <!-- HEADER: Minimal Clean Top Bar (Exact Home Keepr Layout) -->
+  <header class="hk-header">
+    <div class="container hk-header-inner">
+      <!-- Logo on left -->
+      <a class="hk-logo-link" href="#home" data-nav="home" aria-label="puranaKart home">
+        <img alt="puranaKart — Recycle • Reuse • Renew" src="/assets/puranakart-logo-clean.png" class="hk-logo-img" />
       </a>
 
-      <nav class="main-nav" id="main-nav">
-        <a href="#home" data-nav="home" class="nav-link active">Home</a>
-        <a href="#rates" data-nav="rates" class="nav-link">Scrap Rates</a>
-        <a href="#factories" data-nav="factories" class="nav-link">Factory Spares</a>
-        <a href="#track" data-nav="track" class="nav-link">Track Pickup</a>
-        <a href="#picker" data-nav="picker" class="nav-link">Picker App</a>
-        <a href="#admin" data-nav="admin" class="nav-link">Admin Hub</a>
-      </nav>
+      <!-- Right Nav: Direct Pill Links + Sign in | Create Account + Minimal "..." Menu -->
+      <div class="hk-header-right">
+        <nav class="hk-nav" aria-label="Primary">
+          <a class="hk-pill hk-pill-sm" href="#home" data-nav="home">Our Promise</a>
+          <a class="hk-pill hk-pill-sm" href="#rates" data-nav="rates">Scrap Rates</a>
+          <a class="hk-pill hk-pill-sm" href="#factories" data-nav="factories">Factory Spares</a>
+          <a class="hk-pill hk-pill-sm" href="#track" data-nav="track">Track Pickup</a>
+        </nav>
 
-      <div class="header-actions">
-        <button class="auth-pill" id="header-auth-btn" type="button">Login / Sign Up</button>
-        <button class="cart-pill" id="header-cart-btn" type="button" title="View pickup basket">
-          <span>Bag</span>
-          <strong id="cart-count-badge">0</strong>
-        </button>
-        <a href="#pickup" data-nav="pickup" class="btn btn-primary btn-sm">Schedule Pickup</a>
-        <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Toggle menu">☰</button>
+        <div id="authHeaderSlot" class="hk-auth-slot">
+          <button type="button" id="header-signin-btn" class="hk-pill hk-pill-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>Sign in</span>
+          </button>
+          <button type="button" id="header-signup-btn" class="hk-pill hk-pill-sm">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+            <span>Create Account</span>
+          </button>
+        </div>
+
+        <!-- Minimal "..." Menu Trigger -->
+        <div class="hk-more-wrap" id="moreMenuWrap">
+          <button id="moreMenuBtn" type="button" class="hk-dots-btn" aria-label="Open menu" aria-expanded="false" aria-controls="moreMenuPopover">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.75"/>
+              <circle cx="12" cy="12" r="1.75"/>
+              <circle cx="19" cy="12" r="1.75"/>
+            </svg>
+          </button>
+
+          <!-- Clean Dropdown Popover -->
+          <div id="moreMenuPopover" class="hk-menu-popover hidden" role="menu" aria-label="Quick navigation">
+            <button type="button" class="hk-menu-item" role="menuitem" data-nav="pickup">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+              <span>Pickup Bag</span>
+              <span class="hk-bag-count" id="cart-count-badge" style="margin-left:auto">0</span>
+            </button>
+            <button type="button" class="hk-menu-item mobile-only-menu" role="menuitem" data-nav="rates">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span>Scrap Rates</span>
+            </button>
+            <button type="button" class="hk-menu-item mobile-only-menu" role="menuitem" data-nav="factories">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1Z"/></svg>
+              <span>Factory Spares (B2B)</span>
+            </button>
+            <button type="button" class="hk-menu-item" role="menuitem" data-nav="track">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              <span>Track Pickup</span>
+            </button>
+            <button type="button" class="hk-menu-item" role="menuitem" data-nav="picker">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22V8"/><path d="M20 8l-8 8-8-8"/></svg>
+              <span>Scrap Hero Portal</span>
+            </button>
+            <button type="button" class="hk-menu-item" role="menuitem" data-nav="admin">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span>Admin Operations Hub</span>
+            </button>
+            <div class="hk-menu-divider"></div>
+            <button type="button" class="hk-menu-item" role="menuitem" id="menu-faq-link">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span>Get Help &amp; FAQs</span>
+            </button>
+            <div id="mobileAuthMenuSlot"></div>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -44,101 +92,96 @@
   <!-- Main SPA Root -->
   <main id="app-root"></main>
 
-  <!-- Footer -->
-  <footer class="site-footer">
-    <div class="container footer-grid">
-      <div>
-        <div class="brand footer-brand">
-          <span class="brand-logo-wrap brand-logo-wrap-footer">
-            <img src="/assets/puranakart-logo.jpg" alt="puranaKart — Recycle • Reuse • Renew" class="brand-logo-img" />
-          </span>
+  <!-- 5-COLUMN DARK FOOTER (Exact Home Keepr Layout) -->
+  <footer class="hk-footer">
+    <div class="container hk-footer-inner">
+      <div class="hk-footer-grid">
+        <div>
+          <a href="#home" data-nav="home" aria-label="puranaKart home">
+            <img alt="puranaKart" src="/assets/puranakart-logo-clean.png" class="hk-footer-logo" />
+          </a>
+          <p style="margin:18px 0 0;font-size:13.5px;color:#9ca3af;line-height:1.55">
+            Feel free to reach us at:
+          </p>
+          <a href="mailto:support@puranakart.pk" class="hk-footer-link-accent">support@puranakart.pk</a>
+          <p style="margin:14px 0 0;font-size:13.5px;color:#9ca3af">B2B Factory Desk:</p>
+          <a href="mailto:factories@puranakart.pk" class="hk-footer-link-accent">factories@puranakart.pk</a>
         </div>
-        <p class="footer-desc">
-          Pakistan's digital-scale scrap buying &amp; circular factory supply platform. Transparent PKR rates,
-          instant JazzCash / Easypaisa / Bank payouts, and verified Grade A/B/C industrial spare parts.
-        </p>
-      </div>
 
-      <div>
-        <h4>Quick Links</h4>
-        <ul class="footer-links">
-          <li><a href="#home" data-nav="home">Home</a></li>
-          <li><a href="#rates" data-nav="rates">Live Scrap Rates (PKR)</a></li>
-          <li><a href="#pickup" data-nav="pickup">Book Doorstep Pickup</a></li>
-          <li><a href="#factories" data-nav="factories">Factory Spare Parts (B2B)</a></li>
-          <li><a href="#track" data-nav="track">Track Your Pickup</a></li>
-          <li><a href="#picker" data-nav="picker">Scrap Hero Portal</a></li>
-        </ul>
-      </div>
+        <div>
+          <h4 class="hk-footer-col-title">Platform</h4>
+          <ul class="hk-footer-links">
+            <li><a href="#rates" data-nav="rates">Live PKR Rates</a></li>
+            <li><a href="#pickup" data-nav="pickup">Schedule Pickup</a></li>
+            <li><a href="#factories" data-nav="factories">Factory Spares (B2B)</a></li>
+            <li><a href="#track" data-nav="track">Track Your Pickup</a></li>
+          </ul>
+        </div>
 
-      <div>
-        <h4>What We Buy</h4>
-        <ul class="footer-links">
-          <li>Akhbar (Newspapers), Books &amp; Pages</li>
-          <li>Gatta (Cartons) &amp; Office Paper</li>
-          <li>Clothes, Denim &amp; Cotton Rags</li>
-          <li>Hand &amp; Power Tools, Motors</li>
-          <li>Copper, Iron, Brass, E-Waste &amp; ACs</li>
-        </ul>
-      </div>
+        <div>
+          <h4 class="hk-footer-col-title">Portals</h4>
+          <ul class="hk-footer-links">
+            <li><a href="#picker" data-nav="picker">Scrap Hero Portal</a></li>
+            <li><a href="#admin" data-nav="admin">Admin Operations Hub</a></li>
+            <li><a href="#home" data-nav="home">Rate Lock Guarantee</a></li>
+          </ul>
+        </div>
 
-      <div>
-        <h4>Pakistan Service Cities</h4>
-        <p class="footer-meta">Lahore • Karachi • Islamabad / Rawalpindi • Faisalabad • Sialkot • Multan</p>
-        <p class="footer-meta">Helpline: +92 300 000 7277</p>
-        <p class="footer-meta">Support: support@puranakart.pk</p>
-        <p class="footer-meta">Payouts: Cash • JazzCash • Easypaisa • Bank • Wallet</p>
-        <div class="palette-swatches" title="Active puranaKart Logo Palette">
-          <span style="background:#0B4625" title="#0B4625"></span>
-          <span style="background:#158A24" title="#158A24"></span>
-          <span style="background:#D8EDE0" title="#D8EDE0"></span>
-          <span style="background:#F4FAF5" title="#F4FAF5"></span>
+        <div>
+          <h4 class="hk-footer-col-title">Cities</h4>
+          <ul class="hk-footer-links">
+            <li>Lahore &amp; Faisalabad</li>
+            <li>Karachi</li>
+            <li>Islamabad / Rawalpindi</li>
+            <li>Sialkot &amp; Multan</li>
+          </ul>
+        </div>
+
+        <div>
+          <h4 class="hk-footer-col-title">Payouts</h4>
+          <ul class="hk-footer-links">
+            <li>Cash at Doorstep</li>
+            <li>JazzCash &amp; Easypaisa</li>
+            <li>Bank Transfer (IBAN)</li>
+            <li>puranaKart Wallet</li>
+          </ul>
         </div>
       </div>
-    </div>
-    <div class="footer-bottom">
-      <div class="container footer-bottom-inner">
+
+      <div class="hk-footer-bottom">
         <span>© 2026 puranaKart Circular Industries Pakistan. All rights reserved.</span>
         <span>Neon Postgres + Vercel Blob • Digital Scale Verified</span>
       </div>
     </div>
   </footer>
 
-  <!-- Floating Quick Actions -->
-  <div class="floating-dock" aria-label="Quick contact actions">
-    <button type="button" class="float-btn float-share" id="float-share-btn" title="Share on WhatsApp">↗</button>
-    <a href="#factories" data-nav="factories" class="float-btn float-b2b" title="Factory B2B Spares">⚙</a>
-    <a href="#pickup" data-nav="pickup" class="float-btn float-call" title="Instant Pickup">📞</a>
-  </div>
-
   <!-- Email Auth Modal (Login + 2-Step Email Verification Signup) -->
-  <div class="modal-backdrop hidden" id="auth-modal">
-    <div class="modal-card modal-card-sm">
-      <div class="modal-header">
+  <div class="hk-modal-backdrop hidden" id="auth-modal">
+    <div class="hk-modal-card hk-modal-card-sm">
+      <div class="hk-modal-head">
         <div>
-          <span class="eyebrow">Email Verified Account</span>
-          <h3 id="auth-modal-title">Welcome to puranaKart</h3>
+          <span class="hk-pill hk-pill-xs" style="margin-bottom:8px">Email Verified Account</span>
+          <h3 id="auth-modal-title" style="font-size:20px;font-weight:700">Welcome to puranaKart</h3>
         </div>
-        <button type="button" class="modal-close" id="auth-modal-close">✕</button>
+        <button type="button" class="hk-modal-close" id="auth-modal-close" aria-label="Close">✕</button>
       </div>
 
-      <div class="auth-tabs" id="auth-tabs">
-        <button type="button" class="auth-tab active" data-auth-tab="login">Log In</button>
-        <button type="button" class="auth-tab" data-auth-tab="signup">Create Account</button>
+      <div class="hk-auth-tabs" id="auth-tabs">
+        <button type="button" class="hk-auth-tab active" data-auth-tab="login">Sign in</button>
+        <button type="button" class="hk-auth-tab" data-auth-tab="signup">Create Account</button>
       </div>
 
-      <!-- Login Form -->
-      <form id="login-form" class="form-stack">
-        <label>
+      <form id="login-form" class="hk-form-stack">
+        <label class="hk-field">
           <span>Email Address *</span>
-          <input type="email" id="login-email" required placeholder="you@example.com" />
+          <input type="email" id="login-email" class="hk-input" required placeholder="you@example.com" />
         </label>
-        <label>
+        <label class="hk-field">
           <span>Password *</span>
-          <input type="password" id="login-password" required placeholder="Enter your password" />
+          <input type="password" id="login-password" class="hk-input" required placeholder="Enter your password" />
         </label>
-        <button type="submit" class="btn btn-primary btn-block">Log In with Email</button>
-        <div class="auth-demo-hint">
+        <button type="submit" class="hk-btn-primary btn-block">Sign in with Email</button>
+        <div class="hk-demo-hint">
           <strong>Demo Accounts:</strong><br/>
           Customer: <code>demo@puranakart.pk</code> / <code>demo123</code><br/>
           Picker: <code>picker1@puranakart.pk</code> / <code>picker123</code><br/>
@@ -146,24 +189,23 @@
         </div>
       </form>
 
-      <!-- Signup Step 1 -->
-      <form id="signup-form" class="form-stack hidden">
-        <label>
+      <form id="signup-form" class="hk-form-stack hidden">
+        <label class="hk-field">
           <span>Full Name *</span>
-          <input type="text" id="signup-name" required placeholder="e.g. Ali Raza" />
+          <input type="text" id="signup-name" class="hk-input" required placeholder="e.g. Ali Raza" />
         </label>
-        <label>
+        <label class="hk-field">
           <span>Email Address *</span>
-          <input type="email" id="signup-email" required placeholder="ali@example.com" />
+          <input type="email" id="signup-email" class="hk-input" required placeholder="ali@example.com" />
         </label>
-        <div class="form-row-2">
-          <label>
+        <div class="hk-form-row-2">
+          <label class="hk-field">
             <span>Mobile (+92)</span>
-            <input type="tel" id="signup-phone" placeholder="+92 300 1234567" />
+            <input type="tel" id="signup-phone" class="hk-input" placeholder="+92 300 1234567" />
           </label>
-          <label>
+          <label class="hk-field">
             <span>City</span>
-            <select id="signup-city">
+            <select id="signup-city" class="hk-select">
               <option value="Lahore">Lahore</option>
               <option value="Karachi">Karachi</option>
               <option value="Islamabad / Rawalpindi">Islamabad / Rawalpindi</option>
@@ -173,67 +215,66 @@
             </select>
           </label>
         </div>
-        <label>
+        <label class="hk-field">
           <span>Password (min 6 chars) *</span>
-          <input type="password" id="signup-password" minlength="6" required placeholder="Choose a strong password" />
+          <input type="password" id="signup-password" class="hk-input" minlength="6" required placeholder="Choose a strong password" />
         </label>
-        <button type="submit" class="btn btn-copper btn-block">Send Email Verification Code</button>
+        <button type="submit" class="hk-btn-green btn-block">Send Email Verification Code</button>
       </form>
 
-      <!-- Signup Step 2: Verify 6-digit Code -->
-      <form id="verify-email-form" class="form-stack hidden">
-        <div class="verify-banner" id="verify-email-banner"></div>
-        <label>
+      <form id="verify-email-form" class="hk-form-stack hidden">
+        <div id="verify-email-banner" class="hk-warn" style="margin-top:0"></div>
+        <label class="hk-field">
           <span>6-Digit Email Verification Code *</span>
-          <input type="text" id="verify-code-input" maxlength="6" pattern="\d{6}" required placeholder="Enter 6-digit code" class="otp-input" />
+          <input type="text" id="verify-code-input" maxlength="6" pattern="\d{6}" required placeholder="000000" class="hk-input hk-otp-input" />
         </label>
-        <button type="submit" class="btn btn-primary btn-block">Verify Email &amp; Create Account</button>
-        <button type="button" class="btn btn-outline btn-block" id="verify-back-btn">← Change Email / Resend</button>
+        <button type="submit" class="hk-btn-primary btn-block">Verify Email &amp; Create Account</button>
+        <button type="button" class="hk-btn-outline btn-block" id="verify-back-btn">← Change Email / Resend</button>
       </form>
     </div>
   </div>
 
   <!-- Factory RFQ Modal -->
-  <div class="modal-backdrop hidden" id="rfq-modal">
-    <div class="modal-card">
-      <div class="modal-header">
+  <div class="hk-modal-backdrop hidden" id="rfq-modal">
+    <div class="hk-modal-card">
+      <div class="hk-modal-head">
         <div>
-          <span class="eyebrow">Verified Factory Procurement</span>
-          <h3 id="rfq-modal-title">Request Bulk Quote (RFQ)</h3>
+          <span class="hk-pill hk-pill-xs" style="margin-bottom:8px">Verified Factory Procurement</span>
+          <h3 id="rfq-modal-title" style="font-size:20px;font-weight:700">Request Bulk Quote (RFQ)</h3>
         </div>
-        <button type="button" class="modal-close" id="rfq-modal-close">✕</button>
+        <button type="button" class="hk-modal-close" id="rfq-modal-close" aria-label="Close">✕</button>
       </div>
-      <form id="rfq-form" class="form-stack">
+      <form id="rfq-form" class="hk-form-stack">
         <input type="hidden" id="rfq-part-id" />
-        <div class="rfq-part-banner" id="rfq-part-banner"></div>
-        <div class="form-row-2">
-          <label>
+        <div id="rfq-part-banner" class="hk-summary-box" style="margin-top:0"></div>
+        <div class="hk-form-row-2">
+          <label class="hk-field">
             <span>Factory / Company Name *</span>
-            <input type="text" id="rfq-company" required placeholder="e.g. Crescent Textile Mills" />
+            <input type="text" id="rfq-company" class="hk-input" required placeholder="e.g. Crescent Textile Mills" />
           </label>
-          <label>
+          <label class="hk-field">
             <span>Contact Person *</span>
-            <input type="text" id="rfq-contact" required placeholder="Procurement Engineer" />
+            <input type="text" id="rfq-contact" class="hk-input" required placeholder="Procurement Engineer" />
           </label>
         </div>
-        <div class="form-row-2">
-          <label>
+        <div class="hk-form-row-2">
+          <label class="hk-field">
             <span>Phone / WhatsApp *</span>
-            <input type="tel" id="rfq-phone" required placeholder="+92 300 1234567" />
+            <input type="tel" id="rfq-phone" class="hk-input" required placeholder="+92 300 1234567" />
           </label>
-          <label>
+          <label class="hk-field">
             <span>Work Email</span>
-            <input type="email" id="rfq-email" placeholder="sourcing@factory.pk" />
+            <input type="email" id="rfq-email" class="hk-input" placeholder="sourcing@factory.pk" />
           </label>
         </div>
-        <div class="form-row-2">
-          <label>
+        <div class="hk-form-row-2">
+          <label class="hk-field">
             <span>Industry Type</span>
-            <input type="text" id="rfq-industry" placeholder="Packaging / Textile / Auto / Metal" />
+            <input type="text" id="rfq-industry" class="hk-input" placeholder="Packaging / Textile / Auto" />
           </label>
-          <label>
+          <label class="hk-field">
             <span>Delivery City *</span>
-            <select id="rfq-city">
+            <select id="rfq-city" class="hk-select">
               <option value="Lahore">Lahore</option>
               <option value="Karachi">Karachi</option>
               <option value="Faisalabad">Faisalabad</option>
@@ -243,30 +284,30 @@
             </select>
           </label>
         </div>
-        <div class="form-row-2">
-          <label>
+        <div class="hk-form-row-2">
+          <label class="hk-field">
             <span>Required Quantity *</span>
-            <input type="number" id="rfq-qty" min="1" required />
+            <input type="number" id="rfq-qty" class="hk-input" min="1" required />
           </label>
-          <label>
+          <label class="hk-field">
             <span>Target Unit Price (Rs.)</span>
-            <input type="number" id="rfq-target-price" min="1" />
+            <input type="number" id="rfq-target-price" class="hk-input" min="1" />
           </label>
         </div>
-        <label>
+        <label class="hk-field">
           <span>Quality / Delivery Notes</span>
-          <textarea id="rfq-notes" rows="2" placeholder="Specify testing certificate, recurring monthly need, etc."></textarea>
+          <textarea id="rfq-notes" class="hk-textarea" rows="2" placeholder="Specify testing certificate, recurring monthly need..."></textarea>
         </label>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-outline" id="rfq-cancel-btn">Cancel</button>
-          <button type="submit" class="btn btn-copper">Submit Factory RFQ</button>
+        <div class="hk-actions-row" style="justify-content:flex-end">
+          <button type="button" class="hk-btn-outline" id="rfq-cancel-btn">Cancel</button>
+          <button type="submit" class="hk-btn-green">Submit Factory RFQ</button>
         </div>
       </form>
     </div>
   </div>
 
   <!-- Toast Notification -->
-  <div class="toast hidden" id="toast-box"></div>
+  <div class="hk-toast hidden" id="toast-box"></div>
 
   <script src="/js/icons.js"></script>
   <script src="/js/app.js"></script>
